@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from main import app
+from models.schemas import Availability, DailyCheckIn, Task, TimeBlock
 from services import db
 from services import state as state_module
 
@@ -4398,3 +4399,265 @@ def test_schema_migration_for_recurring_exceptions(tmp_path):
     assert len(exc_list) == 1
     assert exc_list[0]["rule_id"] == rules[0]["id"]
     assert exc_list[0]["exception_date"] == tomorrow
+
+
+def test_tenant_aware_migration_preserves_legacy_data_and_ids(tmp_path):
+    legacy_db = tmp_path / "production_shaped_legacy.db"
+    conn = sqlite3.connect(str(legacy_db))
+    conn.execute("PRAGMA foreign_keys = ON;")
+    with conn:
+        conn.execute("""
+            CREATE TABLE tasks (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                difficulty INTEGER NOT NULL CHECK(difficulty BETWEEN 1 AND 5),
+                duration INTEGER NOT NULL CHECK(duration > 0),
+                importance INTEGER NOT NULL CHECK(importance BETWEEN 1 AND 5),
+                deadline TEXT,
+                completed INTEGER NOT NULL DEFAULT 0
+            );
+        """)
+        conn.execute("""
+            CREATE TABLE manual_placements (
+                task_id INTEGER PRIMARY KEY,
+                date TEXT NOT NULL,
+                start_time TEXT NOT NULL,
+                FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+            );
+        """)
+        conn.execute("""
+            CREATE TABLE availability (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                date TEXT NOT NULL,
+                start_time TEXT NOT NULL,
+                end_time TEXT NOT NULL,
+                UNIQUE(date, start_time, end_time)
+            );
+        """)
+        conn.execute("""
+            CREATE TABLE time_blocks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                date TEXT NOT NULL,
+                start_time TEXT NOT NULL,
+                end_time TEXT NOT NULL,
+                type TEXT NOT NULL DEFAULT 'busy',
+                UNIQUE(date, start_time, end_time, type)
+            );
+        """)
+        conn.execute("""
+            CREATE TABLE recurring_busy_blocks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                weekdays TEXT NOT NULL,
+                start_time TEXT NOT NULL,
+                end_time TEXT NOT NULL,
+                type TEXT NOT NULL DEFAULT 'busy',
+                UNIQUE(weekdays, start_time, end_time, type)
+            );
+        """)
+        conn.execute("""
+            CREATE TABLE recurring_busy_exceptions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                rule_id INTEGER NOT NULL,
+                exception_date TEXT NOT NULL,
+                UNIQUE(rule_id, exception_date),
+                FOREIGN KEY(rule_id) REFERENCES recurring_busy_blocks(id) ON DELETE CASCADE
+            );
+        """)
+        conn.execute("""
+            CREATE TABLE settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+        """)
+        conn.execute("""
+            CREATE TABLE feedback (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_name TEXT NOT NULL,
+                task_id INTEGER,
+                energy INTEGER NOT NULL,
+                difficulty INTEGER NOT NULL,
+                duration INTEGER NOT NULL,
+                actual_duration INTEGER,
+                completed INTEGER NOT NULL,
+                on_time INTEGER,
+                rating INTEGER,
+                completion_status TEXT,
+                difficulty_feedback TEXT,
+                timing_feedback TEXT,
+                energy_impact TEXT,
+                importance INTEGER
+            );
+        """)
+        conn.execute("""
+            CREATE TABLE readiness_checkins (
+                date TEXT PRIMARY KEY,
+                energy INTEGER NOT NULL CHECK(energy BETWEEN 1 AND 5),
+                sleep_hours REAL,
+                sleep_quality INTEGER,
+                sleep_start TEXT,
+                sleep_end TEXT
+            );
+        """)
+
+        # Exact production rows
+        conn.execute("INSERT INTO tasks (id, name, difficulty, duration, importance, deadline, completed) VALUES (1, 'DBMS', 2, 241, 5, '2026-10-30', 0);")
+        conn.execute("INSERT INTO manual_placements (task_id, date, start_time) VALUES (1, '2026-10-29', '14:00');")
+        conn.execute("INSERT INTO settings (key, value) VALUES ('current_energy', '1'), ('end_of_day', '23:00');")
+        conn.execute("INSERT INTO availability (id, date, start_time, end_time) VALUES (27, '2026-10-18', '10:00', '13:00'), (29, '2026-10-18', '17:00', '20:00');")
+        conn.execute("INSERT INTO feedback (id, task_name, task_id, energy, difficulty, duration, actual_duration, completed, on_time, rating, completion_status, difficulty_feedback, timing_feedback, energy_impact, importance) VALUES (1, 'Feedback test', NULL, 4, 3, 45, NULL, 0, NULL, NULL, 'partial', 'about_right', 'good_time', 'energized', NULL);")
+        conn.execute("INSERT INTO feedback (id, task_name, task_id, energy, difficulty, duration, actual_duration, completed, on_time, rating, completion_status, difficulty_feedback, timing_feedback, energy_impact, importance) VALUES (2, 'Legacy feedback', NULL, 3, 2, 30, NULL, 1, 1, 4, NULL, NULL, NULL, NULL, NULL);")
+        conn.execute("INSERT INTO feedback (id, task_name, task_id, energy, difficulty, duration, actual_duration, completed, on_time, rating, completion_status, difficulty_feedback, timing_feedback, energy_impact, importance) VALUES (3, 'a', 4, 5, 1, 61, NULL, 1, NULL, NULL, 'completed', 'too_hard', 'too_early', 'same', NULL);")
+        conn.execute("INSERT INTO feedback (id, task_name, task_id, energy, difficulty, duration, actual_duration, completed, on_time, rating, completion_status, difficulty_feedback, timing_feedback, energy_impact, importance) VALUES (4, 'Task 2', NULL, 1, 5, 45, NULL, 0, NULL, 2, NULL, NULL, NULL, NULL, 3);")
+        conn.execute("INSERT INTO readiness_checkins (date, energy, sleep_hours, sleep_quality, sleep_start, sleep_end) VALUES ('2026-10-27', 4, 7.5, 4, '2026-10-26 23:00', '2026-10-27 06:30');")
+    conn.close()
+
+    # Run migration by initializing DB
+    db.init_db(legacy_db)
+
+    # Verify foreign key check passes
+    conn2 = sqlite3.connect(str(legacy_db))
+    conn2.row_factory = sqlite3.Row
+    fk_check = conn2.execute("PRAGMA foreign_key_check;").fetchall()
+    assert len(fk_check) == 0, f"Foreign key violations found: {fk_check}"
+
+    # Verify legacy_owner exists with ID 1 and no password
+    user1 = conn2.execute("SELECT * FROM users WHERE id = 1").fetchone()
+    assert user1 is not None
+    assert user1["username"] == "legacy_owner"
+    assert user1["hashed_password"] is None
+
+    # Verify all production rows and IDs preserved
+    loaded = db.load_all(legacy_db, user_id=db.LEGACY_OWNER_ID)
+    assert len(loaded["tasks"]) == 1
+    assert loaded["tasks"][0].id == 1
+    assert loaded["tasks"][0].name == "DBMS"
+    assert loaded["tasks"][0].duration == 241
+    assert loaded["manual_placements"][1]["date"] == date(2026, 10, 29)
+    assert loaded["manual_placements"][1]["start_time"] == "14:00"
+
+    assert len(loaded["availability"]) == 2
+    assert loaded["settings"]["current_energy"] == 1
+    assert loaded["settings"]["end_of_day"] == "23:00"
+    assert len(loaded["feedback"]) == 4
+    assert len(loaded["daily_checkins"]) == 1
+    assert loaded["daily_checkins"][date(2026, 10, 27)].energy == 4
+
+    # Idempotent re-initialization:
+    db.init_db(legacy_db)
+    re_users = conn2.execute("SELECT * FROM users").fetchall()
+    assert len(re_users) == 1
+    re_tasks = conn2.execute("SELECT * FROM tasks").fetchall()
+    assert len(re_tasks) == 1
+    conn2.close()
+
+
+def test_tenant_aware_isolation_and_scoping(tmp_path):
+    test_db = tmp_path / "tenant_isolation.db"
+    db.init_db(test_db)
+
+    # User 1 is legacy_owner (id=1). Create User 2 (alice)
+    user2_id = db.create_user(username="alice", email="alice@example.com", db_path=test_db)
+    assert user2_id == 2
+
+    target_date = date(2026, 11, 1)
+
+    # 1. Availability: identical windows do NOT conflict
+    res_u1_avail = db.add_availability(
+        Availability(date=target_date, start_time="09:00", end_time="17:00"),
+        user_id=1, db_path=test_db
+    )
+    res_u2_avail = db.add_availability(
+        Availability(date=target_date, start_time="09:00", end_time="17:00"),
+        user_id=2, db_path=test_db
+    )
+    assert res_u1_avail is True
+    assert res_u2_avail is True
+
+    # 2. Time Blocks: identical busy blocks do NOT conflict
+    res_u1_tb = db.add_time_block(
+        TimeBlock(date=target_date, start_time="12:00", end_time="13:00", type="busy"),
+        user_id=1, db_path=test_db
+    )
+    res_u2_tb = db.add_time_block(
+        TimeBlock(date=target_date, start_time="12:00", end_time="13:00", type="busy"),
+        user_id=2, db_path=test_db
+    )
+    assert res_u1_tb is True
+    assert res_u2_tb is True
+
+    # 3. Recurring Busy Blocks: identical weekly rules do NOT conflict
+    rule1_id = db.add_recurring_busy_rule([0, 2, 4], "10:00", "11:30", "busy", user_id=1, db_path=test_db)
+    rule2_id = db.add_recurring_busy_rule([0, 2, 4], "10:00", "11:30", "busy", user_id=2, db_path=test_db)
+    assert rule1_id != rule2_id
+    assert len(db.get_recurring_busy_rules(user_id=1, db_path=test_db)) == 1
+    assert len(db.get_recurring_busy_rules(user_id=2, db_path=test_db)) == 1
+
+    # 4. Recurring Exceptions: User 1 exception does not affect User 2
+    exc_date = "2026-11-04"
+    assert db.add_recurring_busy_exception(rule1_id, exc_date, user_id=1, db_path=test_db) is True
+    # User 2 cannot add exception to User 1's rule
+    assert db.add_recurring_busy_exception(rule1_id, exc_date, user_id=2, db_path=test_db) is False
+
+    u1_exceptions = db.get_recurring_busy_exceptions(user_id=1, db_path=test_db)
+    u2_exceptions = db.get_recurring_busy_exceptions(user_id=2, db_path=test_db)
+    assert len(u1_exceptions) == 1
+    assert len(u2_exceptions) == 0
+
+    # 5. Settings: identical keys remain completely independent
+    db.set_setting("end_of_day", "23:00", user_id=1, db_path=test_db)
+    db.set_setting("end_of_day", "20:30", user_id=2, db_path=test_db)
+    assert db.get_setting("end_of_day", user_id=1, db_path=test_db) == "23:00"
+    assert db.get_setting("end_of_day", user_id=2, db_path=test_db) == "20:30"
+
+    # 6. Readiness Check-ins: same date remains completely independent
+    checkin1 = DailyCheckIn(date=target_date, energy=5, sleep_hours=8.5, sleep_quality=5)
+    checkin2 = DailyCheckIn(date=target_date, energy=2, sleep_hours=4.0, sleep_quality=2)
+    db.save_daily_checkin(checkin1, user_id=1, db_path=test_db)
+    db.save_daily_checkin(checkin2, user_id=2, db_path=test_db)
+    assert db.get_daily_checkin(target_date, user_id=1, db_path=test_db).energy == 5
+    assert db.get_daily_checkin(target_date, user_id=2, db_path=test_db).energy == 2
+
+    # 7. Tasks and manual placements scoping
+    task1 = Task(id=101, name="User 1 Secret Task", difficulty=3, duration=60, importance=4)
+    task2 = Task(id=102, name="User 2 Secret Task", difficulty=4, duration=90, importance=5)
+    db.add_task(task1, user_id=1, db_path=test_db)
+    db.add_task(task2, user_id=2, db_path=test_db)
+
+    # Scoped reads
+    assert db.get_task(101, user_id=1, db_path=test_db) is not None
+    assert db.get_task(101, user_id=2, db_path=test_db) is None
+    assert db.get_task(102, user_id=2, db_path=test_db) is not None
+    assert db.get_task(102, user_id=1, db_path=test_db) is None
+
+    # User 2 cannot delete User 1's task
+    assert db.delete_task(101, user_id=2, db_path=test_db) is False
+    assert db.get_task(101, user_id=1, db_path=test_db) is not None
+
+    # Placements
+    db.save_manual_placement(101, target_date, "14:00", user_id=1, db_path=test_db)
+    with pytest.raises(ValueError):
+        db.save_manual_placement(101, target_date, "15:00", user_id=2, db_path=test_db)
+
+    # 8. Clearing data for User 2 leaves User 1 completely untouched
+    db.clear_tasks(user_id=2, db_path=test_db)
+    db.clear_availability(user_id=2, db_path=test_db)
+    db.clear_time_blocks(user_id=2, db_path=test_db)
+    db.clear_daily_checkins(user_id=2, db_path=test_db)
+
+    # User 2 data is cleared
+    u2_data = db.load_all(test_db, user_id=2)
+    assert len(u2_data["tasks"]) == 0
+    assert len(u2_data["availability"]) == 0
+    assert len(u2_data["time_blocks"]) == 0
+    assert len(u2_data["recurring_busy_rules"]) == 0
+    assert len(u2_data["daily_checkins"]) == 0
+
+    # User 1 data is completely intact
+    u1_data = db.load_all(test_db, user_id=1)
+    assert len(u1_data["tasks"]) == 1
+    assert u1_data["tasks"][0].name == "User 1 Secret Task"
+    assert len(u1_data["availability"]) == 1
+    assert len(u1_data["time_blocks"]) == 1
+    assert len(u1_data["recurring_busy_rules"]) == 1
+    assert len(u1_data["recurring_busy_exceptions"]) == 1
+    assert len(u1_data["daily_checkins"]) == 1

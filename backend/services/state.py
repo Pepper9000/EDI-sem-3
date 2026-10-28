@@ -6,6 +6,7 @@ from services import db
 
 
 active_db_path: Path | None = None
+active_user_id: int = db.LEGACY_OWNER_ID
 
 tasks: list[Task] = []
 current_energy = 3
@@ -28,7 +29,7 @@ def init_state(db_path: Path | str | None = None) -> None:
 
     target_path = Path(db_path).resolve() if db_path else db.get_default_db_path()
     active_db_path = target_path
-    data = db.load_all(target_path)
+    data = db.load_all(target_path, user_id=active_user_id)
 
     tasks = data["tasks"]
     manual_placements = data["manual_placements"]
