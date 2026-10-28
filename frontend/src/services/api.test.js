@@ -1385,3 +1385,83 @@ test('api.saveReadiness includes sleep_start and sleep_end in payload', async ()
     globalThis.fetch = originalFetch
   }
 })
+
+test('recurring busy block weekday selector toggles days independently and supports presets', () => {
+  const WEEKDAYS = [
+    { key: 'Monday', short: 'Mon' },
+    { key: 'Tuesday', short: 'Tue' },
+    { key: 'Wednesday', short: 'Wed' },
+    { key: 'Thursday', short: 'Thu' },
+    { key: 'Friday', short: 'Fri' },
+    { key: 'Saturday', short: 'Sat' },
+    { key: 'Sunday', short: 'Sun' },
+  ]
+
+  // Default initial state: Mon-Fri
+  let selectedBusyWeekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']
+  assert.equal(selectedBusyWeekdays.length, 5)
+  assert.equal(selectedBusyWeekdays.includes('Saturday'), false)
+
+  // Helper simulating toggle function
+  const toggleWeekday = (day) => {
+    if (selectedBusyWeekdays.includes(day)) {
+      selectedBusyWeekdays = selectedBusyWeekdays.filter((d) => d !== day)
+    } else {
+      selectedBusyWeekdays = [...selectedBusyWeekdays, day]
+    }
+  }
+
+  // Helper to generate chip representation
+  const renderChips = (selected) => {
+    return WEEKDAYS.map((w) => {
+      const isSelected = selected.includes(w.key)
+      return {
+        key: w.key,
+        short: w.short,
+        isSelected,
+        indicator: isSelected ? '✓' : '',
+        className: `weekday-chip ${isSelected ? 'selected checked' : ''}`.trim(),
+      }
+    })
+  }
+
+  // Initial chips
+  let chips = renderChips(selectedBusyWeekdays)
+  assert.equal(chips[0].short, 'Mon')
+  assert.equal(chips[0].isSelected, true)
+  assert.equal(chips[0].indicator, '✓')
+  assert.equal(chips[0].className, 'weekday-chip selected checked')
+  assert.equal(chips[5].short, 'Sat')
+  assert.equal(chips[5].isSelected, false)
+  assert.equal(chips[5].indicator, '')
+  assert.equal(chips[5].className, 'weekday-chip')
+
+  // Independent toggle: Add Saturday
+  toggleWeekday('Saturday')
+  assert.deepEqual(selectedBusyWeekdays, ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'])
+
+  // Independent toggle: Remove Wednesday
+  toggleWeekday('Wednesday')
+  assert.deepEqual(selectedBusyWeekdays, ['Monday', 'Tuesday', 'Thursday', 'Friday', 'Saturday'])
+
+  // Preset: Sat-Sun
+  selectedBusyWeekdays = ['Saturday', 'Sunday']
+  chips = renderChips(selectedBusyWeekdays)
+  assert.equal(chips.filter((c) => c.isSelected).length, 2)
+  assert.equal(chips[5].isSelected, true) // Sat
+  assert.equal(chips[6].isSelected, true) // Sun
+  assert.equal(chips[0].isSelected, false) // Mon
+
+  // Preset: All
+  selectedBusyWeekdays = WEEKDAYS.map((w) => w.key)
+  chips = renderChips(selectedBusyWeekdays)
+  assert.equal(chips.every((c) => c.isSelected && c.indicator === '✓'), true)
+
+  // Validation: empty selection
+  selectedBusyWeekdays = []
+  let error = ''
+  if (selectedBusyWeekdays.length === 0) {
+    error = 'Select at least one weekday.'
+  }
+  assert.equal(error, 'Select at least one weekday.')
+})

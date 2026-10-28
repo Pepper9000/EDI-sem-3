@@ -1562,22 +1562,33 @@ function App() {
                         </div>
                       </div>
                       <div className="weekday-checkbox-group" role="group" aria-label="Recurring busy days">
-                        {['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map((day) => (
-                          <label key={`busy-wd-${day}`} className={`weekday-chip ${selectedBusyWeekdays.includes(day) ? 'checked' : ''}`}>
-                            <input
-                              type="checkbox"
-                              checked={selectedBusyWeekdays.includes(day)}
-                              onChange={(e) => {
-                                if (e.target.checked) {
-                                  setSelectedBusyWeekdays([...selectedBusyWeekdays, day])
-                                } else {
-                                  setSelectedBusyWeekdays(selectedBusyWeekdays.filter((d) => d !== day))
-                                }
-                              }}
-                            />
-                            {day.slice(0, 3)}
-                          </label>
-                        ))}
+                        {WEEKDAYS.map((w) => {
+                          const isSelected = selectedBusyWeekdays.includes(w.key)
+                          return (
+                            <label
+                              key={`busy-wd-${w.key}`}
+                              className={`weekday-chip ${isSelected ? 'selected checked' : ''}`}
+                            >
+                              <input
+                                type="checkbox"
+                                className="weekday-chip-input"
+                                aria-label={w.key}
+                                checked={isSelected}
+                                onChange={(e) => {
+                                  if (e.target.checked) {
+                                    setSelectedBusyWeekdays([...selectedBusyWeekdays, w.key])
+                                  } else {
+                                    setSelectedBusyWeekdays(selectedBusyWeekdays.filter((d) => d !== w.key))
+                                  }
+                                }}
+                              />
+                              <span className="weekday-chip-indicator" aria-hidden="true">
+                                {isSelected ? '✓' : ''}
+                              </span>
+                              <span className="weekday-chip-label">{w.short}</span>
+                            </label>
+                          )
+                        })}
                       </div>
                       <div className="two-fields" style={{ marginTop: '10px' }}>
                         <label className="field-label">
