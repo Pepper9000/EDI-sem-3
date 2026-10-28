@@ -9,7 +9,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { api } from './services/api.js'
+import { api, clearToken, getToken, setOnAuthError, setToken } from './services/api.js'
 import { computeProductivityInsights, calculateReadiness } from './services/insights.js'
 
 const defaultTaskForm = { name: '', difficulty: 3, duration: 60, importance: 3, deadline: '' }
@@ -199,6 +199,12 @@ function App() {
     }
   }
 
+  const [currentUser, setCurrentUser] = useState(null)
+  const [authLoading, setAuthLoading] = useState(true)
+  const [authMode, setAuthMode] = useState('login')
+  const [authError, setAuthError] = useState('')
+  const [authSubmitting, setAuthSubmitting] = useState(false)
+  const [authForm, setAuthForm] = useState({ username: '', password: '', email: '' })
 
   const loadDashboard = useEffectEvent(async () => {
     try {
@@ -211,9 +217,95 @@ function App() {
   })
 
   useEffect(() => {
-    const loadId = window.setTimeout(loadDashboard, 0)
-    return () => window.clearTimeout(loadId)
+    setOnAuthError(() => {
+      setCurrentUser(null)
+      setAuthLoading(false)
+    })
+
+    let isMounted = true
+    const initAuth = async () => {
+      const token = getToken()
+      if (!token) {
+        if (isMounted) setAuthLoading(false)
+        return
+      }
+      try {
+        const user = await api.getMe()
+        if (isMounted) {
+          setCurrentUser(user)
+        }
+      } catch {
+        clearToken()
+        if (isMounted) {
+          setCurrentUser(null)
+        }
+      } finally {
+        if (isMounted) {
+          setAuthLoading(false)
+        }
+      }
+    }
+
+    initAuth()
+    return () => {
+      isMounted = false
+    }
   }, [])
+
+  useEffect(() => {
+    if (currentUser) {
+      const loadId = window.setTimeout(loadDashboard, 0)
+      return () => window.clearTimeout(loadId)
+    }
+  }, [currentUser])
+
+  const handleAuthSubmit = async (event) => {
+    event.preventDefault()
+    setAuthError('')
+    setAuthSubmitting(true)
+    try {
+      let result
+      if (authMode === 'login') {
+        result = await api.login({
+          username: authForm.username,
+          password: authForm.password,
+        })
+      } else {
+        if (authForm.password.length < 12) {
+          throw new Error('Password must be at least 12 characters long.')
+        }
+        result = await api.register({
+          username: authForm.username,
+          password: authForm.password,
+          email: authForm.email || undefined,
+        })
+      }
+      setToken(result.access_token)
+      setCurrentUser(result.user)
+      setAuthForm({ username: '', password: '', email: '' })
+      setStatusMessage(authMode === 'login' ? `Welcome back, ${result.user.username}!` : `Account created. Welcome, ${result.user.username}!`)
+    } catch (err) {
+      setAuthError(err.message || 'Authentication failed.')
+    } finally {
+      setAuthSubmitting(false)
+    }
+  }
+
+  const handleLogout = () => {
+    clearToken()
+    setCurrentUser(null)
+    setTasks([])
+    setAvailability([])
+    setTimeBlocks([])
+    setFeedback([])
+    setScheduleData(null)
+    setBiologicalState(null)
+    setInsights(null)
+    setReadinessData(null)
+    setSettings({ end_of_day: '22:00' })
+    setAuthError('')
+    setStatusMessage('Signed out successfully.')
+  }
 
   const runAction = async (key, action) => {
     setBusy(key)
@@ -915,6 +1007,153 @@ function App() {
   const cutoffMinutes = timeToMinutes(settings.end_of_day)
   const cutoffTop = (cutoffMinutes - GRID_START_HOUR * 60) * PIXELS_PER_MINUTE
 
+  if (authLoading) {
+    return (
+      <div className="app-shell" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh' }}>
+        <div style={{ color: 'var(--muted)', fontSize: '13px' }}>Loading session…</div>
+      </div>
+    )
+  }
+
+  if (!currentUser) {
+    return (
+      <div className="app-shell">
+        <header className="topbar">
+          <a className="brand" href="#auth" aria-label="DayPlan home">
+            <span className="brand-mark">D</span>
+            <span>DayPlan<span className="brand-period">.</span></span>
+          </a>
+          <div className="date-stamp">
+            <span className="status-dot" />
+            {authMode === 'login' ? 'Sign In' : 'Register'}
+          </div>
+        </header>
+
+        <main className="dashboard" style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: 'calc(100vh - 120px)' }}>
+          <div className="panel" style={{ width: '100%', maxWidth: '400px' }}>
+            <div className="panel-heading" style={{ marginBottom: '16px', flexDirection: 'column', alignItems: 'flex-start', gap: '4px' }}>
+              <p className="eyebrow">DAYPLAN ACCESS</p>
+              <h2>{authMode === 'login' ? 'Sign in to DayPlan' : 'Create an Account'}</h2>
+              <p className="fine-print" style={{ margin: 0 }}>
+                {authMode === 'login'
+                  ? 'Access your personal schedule and daily flow.'
+                  : 'Start planning with your own isolated workspace.'}
+              </p>
+            </div>
+
+            {authError && (
+              <div
+                className="banner error-banner"
+                role="alert"
+                style={{
+                  marginBottom: '16px',
+                  padding: '10px 12px',
+                  borderRadius: '6px',
+                  backgroundColor: 'rgba(239, 68, 68, 0.15)',
+                  border: '1px solid rgba(239, 68, 68, 0.3)',
+                  color: '#fca5a5',
+                  fontSize: '12px',
+                }}
+              >
+                {authError}
+              </div>
+            )}
+
+            <form className="form-stack" onSubmit={handleAuthSubmit}>
+              <label className="field-label">
+                Username
+                <input
+                  type="text"
+                  required
+                  value={authForm.username}
+                  onChange={(e) => setAuthForm((prev) => ({ ...prev, username: e.target.value }))}
+                  placeholder="e.g. alex"
+                  autoComplete="username"
+                  disabled={authSubmitting}
+                />
+              </label>
+
+              {authMode === 'register' && (
+                <label className="field-label">
+                  Email (optional)
+                  <input
+                    type="email"
+                    value={authForm.email}
+                    onChange={(e) => setAuthForm((prev) => ({ ...prev, email: e.target.value }))}
+                    placeholder="alex@example.com"
+                    autoComplete="email"
+                    disabled={authSubmitting}
+                  />
+                </label>
+              )}
+
+              <label className="field-label">
+                Password
+                <input
+                  type="password"
+                  required
+                  value={authForm.password}
+                  onChange={(e) => setAuthForm((prev) => ({ ...prev, password: e.target.value }))}
+                  placeholder="••••••••••••"
+                  autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
+                  disabled={authSubmitting}
+                />
+                {authMode === 'register' && (
+                  <span className="fine-print">At least 12 characters.</span>
+                )}
+              </label>
+
+              <button
+                type="submit"
+                className="button button-primary button-wide"
+                style={{ marginTop: '6px' }}
+                disabled={authSubmitting}
+              >
+                {authSubmitting
+                  ? 'Please wait…'
+                  : authMode === 'login'
+                    ? 'Sign In'
+                    : 'Create Account'}
+              </button>
+            </form>
+
+            <div style={{ marginTop: '18px', paddingTop: '14px', borderTop: '1px solid var(--border)', textAlign: 'center', fontSize: '12px', color: 'var(--secondary)' }}>
+              {authMode === 'login' ? (
+                <span>
+                  Don’t have an account?{' '}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('register')
+                      setAuthError('')
+                    }}
+                    style={{ background: 'none', border: 'none', color: 'var(--cyan)', cursor: 'pointer', padding: 0, fontWeight: 600 }}
+                  >
+                    Create one
+                  </button>
+                </span>
+              ) : (
+                <span>
+                  Already have an account?{' '}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('login')
+                      setAuthError('')
+                    }}
+                    style={{ background: 'none', border: 'none', color: 'var(--cyan)', cursor: 'pointer', padding: 0, fontWeight: 600 }}
+                  >
+                    Sign in
+                  </button>
+                </span>
+              )}
+            </div>
+          </div>
+        </main>
+      </div>
+    )
+  }
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -943,9 +1182,25 @@ function App() {
           </button>
         </nav>
 
-        <div className="date-stamp">
-          <span className="status-dot" />
-          {activeDate}{activeIsToday ? ' (Today)' : ''}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          <div className="date-stamp">
+            <span className="status-dot" />
+            {activeDate}{activeIsToday ? ' (Today)' : ''}
+          </div>
+          <div className="user-badge" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <span style={{ fontSize: '11px', color: 'var(--secondary)', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+              👤 <strong>{currentUser.username}</strong>
+            </span>
+            <button
+              type="button"
+              className="button button-quiet button-small"
+              onClick={handleLogout}
+              style={{ minHeight: '28px', padding: '0 9px', fontSize: '11px' }}
+              aria-label="Sign out"
+            >
+              Sign out
+            </button>
+          </div>
         </div>
       </header>
 

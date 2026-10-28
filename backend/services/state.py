@@ -6,10 +6,10 @@ import os
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, Request
+from fastapi import Depends, Header, HTTPException, Request, status
 
 from models.schemas import Availability, DailyCheckIn, Feedback, Task, TimeBlock, WearableData
-from services import db
+from services import auth, db
 
 
 @dataclass
@@ -377,21 +377,93 @@ def user_scope(user_id: int):
         _test_user_id_ctx.reset(token)
 
 
-def get_current_user_id(request: Request = None) -> int:
-    if request is not None and (
-        os.getenv("DAYPLAN_TESTING") == "1"
-        or os.getenv("DAYPLAN_ENABLE_TEST_USER_HEADER") == "1"
-    ):
-        test_uid = request.headers.get("X-Test-User-Id")
-        if test_uid:
-            try:
-                return int(test_uid)
-            except ValueError:
-                pass
+def get_current_user(
+    request: Request = None,
+    authorization: str | None = Header(default=None, alias="Authorization"),
+    db_path: Path | str | None = None,
+) -> dict[str, Any]:
+    # In-process test context override seam (e.g. user_scope)
     ctx_uid = _test_user_id_ctx.get()
     if ctx_uid is not None:
-        return ctx_uid
-    return active_user_id
+        target_path = Path(db_path).resolve() if db_path else get_active_db_path()
+        user = db.get_user_by_id(ctx_uid, db_path=target_path)
+        if user:
+            if not user.get("is_active", 1):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="User account is inactive",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+            return user
+        return {"id": ctx_uid, "username": f"user_{ctx_uid}", "email": None, "is_active": 1}
+
+    auth_header = authorization
+    if not auth_header and request is not None:
+        auth_header = request.headers.get("Authorization")
+
+    if not auth_header:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Not authenticated",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    parts = auth_header.strip().split()
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid authentication scheme",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    token = parts[1]
+    payload = auth.decode_access_token(token)
+
+    sub = payload.get("sub")
+    if sub is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate credentials",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    try:
+        user_id = int(sub)
+    except (ValueError, TypeError):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate credentials",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    target_path = Path(db_path).resolve() if db_path else get_active_db_path()
+    user = db.get_user_by_id(user_id, db_path=target_path)
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate credentials",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    if not user.get("is_active", 1):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User account is inactive",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    return user
+
+
+def get_current_user_id(
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> int:
+    if isinstance(current_user, dict) and "id" in current_user:
+        return current_user["id"]
+    if isinstance(current_user, int):
+        return current_user
+    ctx_uid = _test_user_id_ctx.get()
+    return ctx_uid if ctx_uid is not None else active_user_id
 
 
 def get_user_state(
@@ -399,10 +471,13 @@ def get_user_state(
     user_id: int = Depends(get_current_user_id),
     db_path: Path | str | None = None,
 ) -> UserState:
-    if not isinstance(user_id, int):
-        uid = get_current_user_id(request)
-    else:
+    if isinstance(user_id, int):
         uid = user_id
+    elif isinstance(user_id, dict) and "id" in user_id:
+        uid = user_id["id"]
+    else:
+        ctx_uid = _test_user_id_ctx.get()
+        uid = ctx_uid if ctx_uid is not None else active_user_id
     return UserState.load(user_id=uid, db_path=db_path or get_active_db_path())
 
 

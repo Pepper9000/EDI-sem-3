@@ -6,10 +6,12 @@ from fastapi.testclient import TestClient
 
 from main import app
 from models.schemas import Availability, DailyCheckIn, Task, TimeBlock
-from services import db
+from services import auth, db
 from services import state as state_module
 
 client = TestClient(app)
+
+TEST_SECRET = "test-secret-key-32-chars-long-minimum-size!!"
 
 
 @pytest.fixture(autouse=True)
@@ -17,8 +19,14 @@ def use_temp_sqlite_db(tmp_path, monkeypatch):
     test_db = tmp_path / "test_dayplan.db"
     monkeypatch.setenv("DAYPLAN_DB_PATH", str(test_db))
     monkeypatch.setenv("DAYPLAN_TESTING", "1")
+    monkeypatch.setenv("DAYPLAN_JWT_SECRET", TEST_SECRET)
     state_module.init_state(test_db)
-    yield
+    token = auth.create_access_token(user_id=db.LEGACY_OWNER_ID, username="legacy_owner", secret=TEST_SECRET)
+    client.headers["Authorization"] = f"Bearer {token}"
+    try:
+        yield
+    finally:
+        client.headers.pop("Authorization", None)
 
 
 def test_energy_round_trip():
@@ -4673,8 +4681,10 @@ def test_per_request_state_isolation_two_users_via_api(tmp_path):
     user2_id = db.create_user(username="alice", email="alice@test.local", db_path=test_db)
     assert user2_id == 2
 
-    h1 = {"X-Test-User-Id": "1"}
-    h2 = {"X-Test-User-Id": "2"}
+    token1 = auth.create_access_token(user_id=1, username="legacy_owner", secret=TEST_SECRET)
+    token2 = auth.create_access_token(user_id=2, username="alice", secret=TEST_SECRET)
+    h1 = {"Authorization": f"Bearer {token1}"}
+    h2 = {"Authorization": f"Bearer {token2}"}
 
     tomorrow = (date.today() + timedelta(days=1)).isoformat()
 
@@ -4823,12 +4833,19 @@ def test_concurrent_multi_user_requests_isolation(tmp_path):
     user2_id = db.create_user(username="bob", email="bob@test.local", db_path=test_db)
     assert user2_id == 2
 
+    token1 = auth.create_access_token(user_id=1, username="legacy_owner", secret=TEST_SECRET)
+    token2 = auth.create_access_token(user_id=2, username="bob", secret=TEST_SECRET)
+    auth_headers = {
+        1: {"Authorization": f"Bearer {token1}"},
+        2: {"Authorization": f"Bearer {token2}"},
+    }
+
     errors = []
 
     def perform_request(i: int):
         user_num = 1 if (i % 2 == 0) else 2
         prefix = f"U{user_num}-Task-{i}"
-        headers = {"X-Test-User-Id": str(user_num)}
+        headers = auth_headers[user_num]
 
         # Add task
         add_res = client.post(
@@ -4917,3 +4934,352 @@ def test_internal_user_scope_context_manager(tmp_path):
     # Restores to default
     state_after = get_user_state()
     assert state_after.user_id == 1
+
+
+def test_health_endpoint_public_unauthenticated():
+    response = client.get("/health", headers={"Authorization": ""})
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
+def test_auth_register_and_login_flow(tmp_path):
+    test_db = tmp_path / "auth_test.db"
+    db.init_db(test_db)
+    state_module.init_state(test_db)
+
+    # 1. Register new user
+    reg_res = client.post(
+        "/auth/register",
+        json={"username": "sarah_connor", "password": "SecretPassword123!", "email": "sarah@resistance.org"},
+        headers={"Authorization": ""},
+    )
+    assert reg_res.status_code == 200
+    reg_data = reg_res.json()
+    assert "access_token" in reg_data
+    assert reg_data["token_type"] == "bearer"
+    assert reg_data["user"]["username"] == "sarah_connor"
+    assert reg_data["user"]["email"] == "sarah@resistance.org"
+    new_uid = reg_data["user"]["id"]
+    token = reg_data["access_token"]
+
+    # Verify default settings were initialized
+    settings = db.get_all_settings(user_id=new_uid, db_path=test_db)
+    assert settings.get("current_energy") == "3"
+    assert settings.get("end_of_day") == "22:00"
+
+    # 2. Verify /auth/me with newly issued token
+    me_res = client.get("/auth/me", headers={"Authorization": f"Bearer {token}"})
+    assert me_res.status_code == 200
+    assert me_res.json()["id"] == new_uid
+    assert me_res.json()["username"] == "sarah_connor"
+
+    # 3. Log in with registered credentials
+    login_res = client.post(
+        "/auth/login",
+        json={"username": "sarah_connor", "password": "SecretPassword123!"},
+        headers={"Authorization": ""},
+    )
+    assert login_res.status_code == 200
+    login_data = login_res.json()
+    assert "access_token" in login_data
+    assert login_data["user"]["id"] == new_uid
+
+
+def test_auth_register_case_insensitive_duplicate(tmp_path):
+    test_db = tmp_path / "dup_test.db"
+    db.init_db(test_db)
+    state_module.init_state(test_db)
+
+    reg1 = client.post(
+        "/auth/register",
+        json={"username": "SuperUser", "password": "StrongPassword99!"},
+        headers={"Authorization": ""},
+    )
+    assert reg1.status_code == 200
+
+    # Attempt registration with different case
+    reg2 = client.post(
+        "/auth/register",
+        json={"username": "superuser", "password": "AnotherPassword99!"},
+        headers={"Authorization": ""},
+    )
+    assert reg2.status_code == 400
+    assert "Username is already taken" in reg2.json()["detail"]
+
+
+def test_auth_register_password_policy(tmp_path):
+    # Too short (< 12 chars)
+    res_short = client.post(
+        "/auth/register",
+        json={"username": "short_pw_user", "password": "short123"},
+        headers={"Authorization": ""},
+    )
+    assert res_short.status_code in {400, 422}
+
+    # Too short username (< 3 chars)
+    res_short_user = client.post(
+        "/auth/register",
+        json={"username": "ab", "password": "ValidPassword12345!"},
+        headers={"Authorization": ""},
+    )
+    assert res_short_user.status_code in {400, 422}
+
+
+def test_auth_login_generic_errors_prevent_enumeration(tmp_path):
+    test_db = tmp_path / "enum_test.db"
+    db.init_db(test_db)
+    state_module.init_state(test_db)
+
+    # Register one known user
+    client.post(
+        "/auth/register",
+        json={"username": "valid_user", "password": "CorrectPassword123!"},
+        headers={"Authorization": ""},
+    )
+
+    # Case A: Known user, wrong password
+    res_wrong_pw = client.post(
+        "/auth/login",
+        json={"username": "valid_user", "password": "WrongPassword123!"},
+        headers={"Authorization": ""},
+    )
+    assert res_wrong_pw.status_code == 401
+    detail_wrong_pw = res_wrong_pw.json()["detail"]
+
+    # Case B: Unknown user
+    res_unknown_user = client.post(
+        "/auth/login",
+        json={"username": "non_existent_user_999", "password": "AnyPassword123!"},
+        headers={"Authorization": ""},
+    )
+    assert res_unknown_user.status_code == 401
+    detail_unknown = res_unknown_user.json()["detail"]
+
+    # Case C: Unclaimed legacy owner (no password set)
+    res_legacy_owner = client.post(
+        "/auth/login",
+        json={"username": "legacy_owner", "password": "AnyPassword123!"},
+        headers={"Authorization": ""},
+    )
+    assert res_legacy_owner.status_code == 401
+    detail_legacy = res_legacy_owner.json()["detail"]
+
+    # Exactly identical generic error messages across all three failure modes
+    assert detail_wrong_pw == "Invalid username or password"
+    assert detail_unknown == "Invalid username or password"
+    assert detail_legacy == "Invalid username or password"
+
+
+def test_auth_inactive_user_rejected(tmp_path):
+    test_db = tmp_path / "inactive_test.db"
+    db.init_db(test_db)
+    state_module.init_state(test_db)
+
+    # Create inactive user directly in DB
+    pw_hash = auth.hash_password("InactiveUserPass123!")
+    inactive_uid = db.create_user(
+        username="disabled_user",
+        email="disabled@test.local",
+        hashed_password=pw_hash,
+        is_active=False,
+        db_path=test_db,
+    )
+
+    # Login attempt must be rejected
+    login_res = client.post(
+        "/auth/login",
+        json={"username": "disabled_user", "password": "InactiveUserPass123!"},
+        headers={"Authorization": ""},
+    )
+    assert login_res.status_code == 401
+    assert "inactive" in login_res.json()["detail"].lower()
+
+    # Even with a forged/previously-valid token, protected endpoints must reject inactive user
+    token = auth.create_access_token(user_id=inactive_uid, username="disabled_user", secret=TEST_SECRET)
+    req_res = client.get("/tasks", headers={"Authorization": f"Bearer {token}"})
+    assert req_res.status_code == 401
+    assert "inactive" in req_res.json()["detail"].lower()
+
+
+def test_token_validation_expired_malformed_and_invalid_signature():
+    # Expired token
+    expired_token = auth.create_access_token(
+        user_id=1,
+        username="legacy_owner",
+        expires_delta=timedelta(seconds=-10),
+        secret=TEST_SECRET,
+    )
+    exp_res = client.get("/tasks", headers={"Authorization": f"Bearer {expired_token}"})
+    assert exp_res.status_code == 401
+    assert "expired" in exp_res.json()["detail"].lower()
+
+    # Invalid signature (signed with different secret)
+    wrong_secret_token = auth.create_access_token(
+        user_id=1,
+        username="legacy_owner",
+        secret="completely-different-wrong-secret-key-12345!",
+    )
+    wrong_sig_res = client.get("/tasks", headers={"Authorization": f"Bearer {wrong_secret_token}"})
+    assert wrong_sig_res.status_code == 401
+    assert "credentials" in wrong_sig_res.json()["detail"].lower()
+
+    # Malformed tokens
+    malformed_res1 = client.get("/tasks", headers={"Authorization": "Bearer not-a-real-jwt-token"})
+    assert malformed_res1.status_code == 401
+
+    malformed_res2 = client.get("/tasks", headers={"Authorization": "Basic dXNlcjpwYXNz"})
+    assert malformed_res2.status_code == 401
+
+    # Non-existent user ID in valid token
+    ghost_token = auth.create_access_token(user_id=999999, username="ghost", secret=TEST_SECRET)
+    ghost_res = client.get("/tasks", headers={"Authorization": f"Bearer {ghost_token}"})
+    assert ghost_res.status_code == 401
+
+
+def test_unauthenticated_requests_to_every_category_of_protected_endpoint():
+    unauth_headers = {"Authorization": ""}
+    endpoints = [
+        ("GET", "/tasks", None),
+        ("POST", "/tasks", {"name": "Hacker Task", "difficulty": 3, "duration": 30, "importance": 3}),
+        ("GET", "/schedule", None),
+        ("GET", "/energy", None),
+        ("POST", "/energy", {"level": 4}),
+        ("GET", "/availability", None),
+        ("GET", "/time-blocks", None),
+        ("GET", "/settings", None),
+        ("GET", "/feedback", None),
+        ("GET", "/readiness", None),
+        ("GET", "/auth/me", None),
+    ]
+
+    for method, path, body in endpoints:
+        if method == "GET":
+            res = client.get(path, headers=unauth_headers)
+        elif method == "POST":
+            res = client.post(path, json=body, headers=unauth_headers)
+        assert res.status_code == 401, f"Endpoint {method} {path} unexpectedly allowed unauthenticated access (status {res.status_code})"
+
+
+def test_legacy_owner_bootstrap_cli(tmp_path):
+    from cli.bootstrap_owner import bootstrap_legacy_owner
+
+    test_db = state_module.get_active_db_path()
+    db.init_db(test_db)
+
+    # Confirm legacy owner (id=1) initially has no password
+    owner_before = db.get_user_by_id(1, db_path=test_db)
+    assert owner_before is not None
+    assert owner_before["hashed_password"] is None
+    assert owner_before["username"] == "legacy_owner"
+
+    # Seed data belonging to user 1
+    db.add_task(Task(id=1, name="Original Data", difficulty=3, duration=60, importance=3), user_id=1, db_path=test_db)
+
+    # 1. Password too short fails
+    code_short = bootstrap_legacy_owner(
+        username="claimed_admin",
+        password="short",
+        db_path=test_db,
+        interactive=False,
+    )
+    assert code_short == 1
+    assert db.get_user_by_id(1, db_path=test_db)["hashed_password"] is None
+
+    # 2. Valid bootstrap succeeds
+    code_ok = bootstrap_legacy_owner(
+        username="claimed_admin",
+        password="ValidBootstrapPassword123!",
+        email="admin@dayplan.local",
+        db_path=test_db,
+        interactive=False,
+    )
+    assert code_ok == 0
+
+    # Verify user 1 credentials updated and id=1 preserved
+    owner_after = db.get_user_by_id(1, db_path=test_db)
+    assert owner_after["id"] == 1
+    assert owner_after["username"] == "claimed_admin"
+    assert owner_after["email"] == "admin@dayplan.local"
+    assert owner_after["hashed_password"] is not None
+    assert auth.verify_password("ValidBootstrapPassword123!", owner_after["hashed_password"])
+
+    # Original task data for user 1 still exists intact
+    u1_tasks = db.load_all(test_db, user_id=1)["tasks"]
+    assert len(u1_tasks) == 1
+    assert u1_tasks[0].name == "Original Data"
+
+    # 3. Repeated bootstrap attempt is refused
+    code_repeat = bootstrap_legacy_owner(
+        username="hacker",
+        password="AnotherPassword123!",
+        db_path=test_db,
+        interactive=False,
+    )
+    assert code_repeat == 1
+
+    # 4. Bootstrap user can now log in via API
+    login_res = client.post(
+        "/auth/login",
+        json={"username": "claimed_admin", "password": "ValidBootstrapPassword123!"},
+        headers={"Authorization": ""},
+    )
+    assert login_res.status_code == 200
+    token = login_res.json()["access_token"]
+
+    # And read original tasks
+    task_res = client.get("/tasks", headers={"Authorization": f"Bearer {token}"})
+    assert task_res.status_code == 200
+    assert len(task_res.json()) == 1
+    assert task_res.json()[0]["name"] == "Original Data"
+
+
+def test_two_accounts_end_to_end_isolation(tmp_path):
+    test_db = tmp_path / "e2e_isolation.db"
+    db.init_db(test_db)
+    state_module.init_state(test_db)
+
+    # Register User A
+    res_a = client.post(
+        "/auth/register",
+        json={"username": "user_alpha", "password": "AlphaPassword123!"},
+        headers={"Authorization": ""},
+    )
+    token_a = res_a.json()["access_token"]
+    headers_a = {"Authorization": f"Bearer {token_a}"}
+
+    # Register User B
+    res_b = client.post(
+        "/auth/register",
+        json={"username": "user_beta", "password": "BetaPassword123!"},
+        headers={"Authorization": ""},
+    )
+    token_b = res_b.json()["access_token"]
+    headers_b = {"Authorization": f"Bearer {token_b}"}
+
+    # Alpha creates a task
+    t_res = client.post(
+        "/tasks",
+        json={"name": "Alpha Secret Task", "difficulty": 4, "duration": 45, "importance": 5},
+        headers=headers_a,
+    )
+    assert t_res.status_code == 200
+    alpha_task_id = t_res.json()["task"]["id"]
+
+    # Beta cannot see Alpha's task
+    beta_tasks = client.get("/tasks", headers=headers_b).json()
+    assert len(beta_tasks) == 0
+
+    # Beta cannot update or complete Alpha's task
+    comp_res = client.patch(f"/tasks/{alpha_task_id}/completion", json={"completed": True}, headers=headers_b)
+    assert comp_res.status_code in {400, 404}
+
+    # Beta cannot delete Alpha's task
+    del_res = client.delete(f"/tasks/{alpha_task_id}", headers=headers_b)
+    assert del_res.status_code in {400, 404}
+
+    # Settings isolation
+    client.put("/settings", json={"end_of_day": "18:00"}, headers=headers_a)
+    client.put("/settings", json={"end_of_day": "23:00"}, headers=headers_b)
+
+    assert client.get("/settings", headers=headers_a).json()["end_of_day"] == "18:00"
+    assert client.get("/settings", headers=headers_b).json()["end_of_day"] == "23:00"

@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
+from routes.auth import router as auth_router
 from routes.availability import router as availability_router
 from routes.energy import router as energy_router
 from routes.feedback import router as feedback_router
@@ -17,20 +18,39 @@ from services.state import UserState, get_user_state
 
 app = FastAPI(title="Chronos", version="1.0.0")
 
+allowed_origins_env = os.getenv("DAYPLAN_ALLOWED_ORIGINS")
+if allowed_origins_env:
+    allowed_origins = [orig.strip() for orig in allowed_origins_env.split(",") if orig.strip()]
+else:
+    allowed_origins = [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:8000",
+        "http://127.0.0.1:8000",
+    ]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
+app.include_router(auth_router)
 app.include_router(tasks_router)
 app.include_router(energy_router)
 app.include_router(readiness_router)
 app.include_router(feedback_router)
 app.include_router(availability_router)
 app.include_router(settings_router)
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
 
 frontend_dist = Path(__file__).parent.parent / "frontend" / "dist"
 frontend_assets = frontend_dist / "assets"

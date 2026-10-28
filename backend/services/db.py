@@ -491,6 +491,34 @@ def get_user_by_username(username: str, db_path: Path | str | None = None) -> di
         conn.close()
 
 
+def update_user_credentials(
+    user_id: int,
+    username: str,
+    hashed_password: str,
+    email: str | None = None,
+    db_path: Path | str | None = None,
+) -> bool:
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            cursor = conn.execute(
+                """
+                UPDATE users
+                SET username = ?, hashed_password = ?, email = COALESCE(?, email)
+                WHERE id = ?
+                """,
+                (username.strip(), hashed_password, email.strip() if email else None, user_id),
+            )
+            return cursor.rowcount > 0
+    finally:
+        conn.close()
+
+
+def init_user_default_settings(user_id: int, db_path: Path | str | None = None) -> None:
+    set_setting("current_energy", "3", user_id=user_id, db_path=db_path)
+    set_setting("end_of_day", "22:00", user_id=user_id, db_path=db_path)
+
+
 def load_all(db_path: Path | str | None = None, user_id: int = LEGACY_OWNER_ID) -> dict[str, Any]:
     init_db(db_path)
     conn = get_connection(db_path)

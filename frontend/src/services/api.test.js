@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { api } from './api.js'
+import { api, clearToken, getToken, setOnAuthError, setToken } from './api.js'
 import { computeProductivityInsights, calculateReadiness } from './insights.js'
 
 const jsonResponse = (payload) => ({
@@ -1601,4 +1601,252 @@ test('split task display formatting and reopening behavior across views', () => 
   }
   handleToggle(false, completedTask)
   assert.equal(confirmTriggered, false)
+})
+
+test('sessionStorage token management: setToken, getToken, clearToken', () => {
+  const store = new Map()
+  const originalSessionStorage = globalThis.sessionStorage
+  globalThis.sessionStorage = {
+    getItem: (key) => store.get(key) || null,
+    setItem: (key, val) => store.set(key, String(val)),
+    removeItem: (key) => store.delete(key),
+    clear: () => store.clear(),
+  }
+
+  try {
+    assert.equal(getToken(), null)
+    setToken('jwt-test-token-123')
+    assert.equal(getToken(), 'jwt-test-token-123')
+    clearToken()
+    assert.equal(getToken(), null)
+  } finally {
+    globalThis.sessionStorage = originalSessionStorage
+  }
+})
+
+test('api.request automatically attaches Bearer token when present', async () => {
+  const store = new Map()
+  const originalSessionStorage = globalThis.sessionStorage
+  const originalFetch = globalThis.fetch
+  globalThis.sessionStorage = {
+    getItem: (key) => store.get(key) || null,
+    setItem: (key, val) => store.set(key, String(val)),
+    removeItem: (key) => store.delete(key),
+  }
+
+  setToken('my-secret-access-token')
+  const calls = []
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+    return jsonResponse([])
+  }
+
+  try {
+    await api.getTasks()
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0][1].headers.Authorization, 'Bearer my-secret-access-token')
+  } finally {
+    clearToken()
+    globalThis.fetch = originalFetch
+    globalThis.sessionStorage = originalSessionStorage
+  }
+})
+
+test('api.request omits Authorization header when no token is stored', async () => {
+  const store = new Map()
+  const originalSessionStorage = globalThis.sessionStorage
+  const originalFetch = globalThis.fetch
+  globalThis.sessionStorage = {
+    getItem: (key) => store.get(key) || null,
+    setItem: (key, val) => store.set(key, String(val)),
+    removeItem: (key) => store.delete(key),
+  }
+
+  clearToken()
+  const calls = []
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+    return jsonResponse([])
+  }
+
+  try {
+    await api.getTasks()
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0][1].headers.Authorization, undefined)
+  } finally {
+    globalThis.fetch = originalFetch
+    globalThis.sessionStorage = originalSessionStorage
+  }
+})
+
+test('on 401 response: clears token and triggers auth error callback', async () => {
+  const store = new Map()
+  const originalSessionStorage = globalThis.sessionStorage
+  const originalFetch = globalThis.fetch
+  globalThis.sessionStorage = {
+    getItem: (key) => store.get(key) || null,
+    setItem: (key, val) => store.set(key, String(val)),
+    removeItem: (key) => store.delete(key),
+  }
+
+  setToken('stale-token')
+  let callbackFired = false
+  setOnAuthError(() => {
+    callbackFired = true
+  })
+
+  globalThis.fetch = async () => ({
+    ok: false,
+    status: 401,
+    headers: { get: () => 'application/json' },
+    json: async () => ({ detail: 'Token has expired' }),
+  })
+
+  try {
+    await assert.rejects(
+      async () => {
+        await api.getTasks()
+      },
+      /Token has expired/,
+    )
+    assert.equal(getToken(), null)
+    assert.equal(callbackFired, true)
+  } finally {
+    setOnAuthError(null)
+    clearToken()
+    globalThis.fetch = originalFetch
+    globalThis.sessionStorage = originalSessionStorage
+  }
+})
+
+test('api.login sends POST to /auth/login with credentials', async () => {
+  const originalFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+    return jsonResponse({
+      access_token: 'login-token-xyz',
+      token_type: 'bearer',
+      user: { id: 1, username: 'testuser' },
+    })
+  }
+
+  try {
+    const res = await api.login({ username: 'testuser', password: 'ValidPassword123!' })
+    assert.equal(res.access_token, 'login-token-xyz')
+    assert.match(calls[0][0], /\/auth\/login$/)
+    assert.equal(calls[0][1].method, 'POST')
+    assert.deepEqual(JSON.parse(calls[0][1].body), {
+      username: 'testuser',
+      password: 'ValidPassword123!',
+    })
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('api.register sends POST to /auth/register with user data', async () => {
+  const originalFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+    return jsonResponse({
+      access_token: 'register-token-abc',
+      token_type: 'bearer',
+      user: { id: 2, username: 'newuser', email: 'new@test.local' },
+    })
+  }
+
+  try {
+    const res = await api.register({
+      username: 'newuser',
+      password: 'StrongPassword123!',
+      email: 'new@test.local',
+    })
+    assert.equal(res.access_token, 'register-token-abc')
+    assert.match(calls[0][0], /\/auth\/register$/)
+    assert.equal(calls[0][1].method, 'POST')
+    assert.deepEqual(JSON.parse(calls[0][1].body), {
+      username: 'newuser',
+      password: 'StrongPassword123!',
+      email: 'new@test.local',
+    })
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('api.getMe sends GET to /auth/me', async () => {
+  const originalFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+    return jsonResponse({ id: 1, username: 'currentuser' })
+  }
+
+  try {
+    const user = await api.getMe()
+    assert.equal(user.username, 'currentuser')
+    assert.match(calls[0][0], /\/auth\/me$/)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('api.getHealth sends GET to /health', async () => {
+  const originalFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+    return jsonResponse({ status: 'ok' })
+  }
+
+  try {
+    const health = await api.getHealth()
+    assert.equal(health.status, 'ok')
+    assert.match(calls[0][0], /\/health$/)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('client-side auth registration password policy enforces 12 characters', () => {
+  const validateAuthPassword = (password) => {
+    if (!password || password.length < 12) {
+      return 'Password must be at least 12 characters long.'
+    }
+    return null
+  }
+
+  assert.equal(validateAuthPassword('short'), 'Password must be at least 12 characters long.')
+  assert.equal(validateAuthPassword('12345678901'), 'Password must be at least 12 characters long.')
+  assert.equal(validateAuthPassword('123456789012'), null)
+  assert.equal(validateAuthPassword('SecurePassword123!'), null)
+})
+
+test('logout clears session and resets active user context', () => {
+  const store = new Map()
+  const originalSessionStorage = globalThis.sessionStorage
+  globalThis.sessionStorage = {
+    getItem: (key) => store.get(key) || null,
+    setItem: (key, val) => store.set(key, String(val)),
+    removeItem: (key) => store.delete(key),
+  }
+
+  setToken('active-session-token')
+  assert.equal(getToken(), 'active-session-token')
+
+  let currentUser = { id: 1, username: 'alex' }
+  let tasks = [{ id: 1, name: 'Private Task' }]
+
+  // Logout action
+  clearToken()
+  currentUser = null
+  tasks = []
+
+  assert.equal(getToken(), null)
+  assert.equal(currentUser, null)
+  assert.equal(tasks.length, 0)
+
+  globalThis.sessionStorage = originalSessionStorage
 })

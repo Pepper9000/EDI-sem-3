@@ -1,4 +1,35 @@
 const API_BASE_URL = (import.meta.env?.VITE_API_BASE_URL || 'http://127.0.0.1:8000').replace(/\/$/, '')
+const TOKEN_KEY = 'dayplan_access_token'
+
+let onAuthErrorCallback = null
+
+function getToken() {
+  try {
+    return typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(TOKEN_KEY) : null
+  } catch {
+    return null
+  }
+}
+
+function setToken(token) {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      if (token) {
+        sessionStorage.setItem(TOKEN_KEY, token)
+      } else {
+        sessionStorage.removeItem(TOKEN_KEY)
+      }
+    }
+  } catch {}
+}
+
+function clearToken() {
+  setToken(null)
+}
+
+function setOnAuthError(callback) {
+  onAuthErrorCallback = callback
+}
 
 function describeError(payload, status) {
   const detail = payload?.detail
@@ -14,11 +45,15 @@ function describeError(payload, status) {
 async function request(path, options = {}) {
   let response
 
+  const token = getToken()
+  const authHeaders = token ? { Authorization: `Bearer ${token}` } : {}
+
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
       headers: {
         Accept: 'application/json',
         ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+        ...authHeaders,
         ...options.headers,
       },
       ...options,
@@ -36,6 +71,12 @@ async function request(path, options = {}) {
     : await response.text()
 
   if (!response.ok) {
+    if (response.status === 401) {
+      clearToken()
+      if (typeof onAuthErrorCallback === 'function') {
+        onAuthErrorCallback()
+      }
+    }
     throw new Error(describeError(payload, response.status))
   }
 
@@ -115,6 +156,16 @@ const api = {
     method: 'POST',
     body: JSON.stringify(payload),
   }),
+  login: (credentials) => request('/auth/login', {
+    method: 'POST',
+    body: JSON.stringify(credentials),
+  }),
+  register: (userData) => request('/auth/register', {
+    method: 'POST',
+    body: JSON.stringify(userData),
+  }),
+  getMe: () => request('/auth/me'),
+  getHealth: () => request('/health'),
 }
 
-export { API_BASE_URL, api }
+export { API_BASE_URL, api, clearToken, getToken, setOnAuthError, setToken }

@@ -27,6 +27,8 @@ env/
 *.env
 *.secret
 secrets.*
+.jwt_secret*
+**/.jwt_secret*
 
 # Editors and OS files
 .vscode/
