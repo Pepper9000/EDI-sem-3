@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from main import app
+from services import db
 from services import state as state_module
 
 client = TestClient(app)
@@ -4174,3 +4175,226 @@ def test_manual_placement_is_never_split():
     assert tasks[0]["is_manual"] is True
     assert tasks[0]["duration"] == 120
     assert tasks[0]["session_count"] == 1
+
+
+def test_recurring_busy_block_single_occurrence_removal_and_persistence(tmp_path):
+    client.delete("/tasks")
+    client.delete("/availability")
+    client.delete("/time-blocks")
+
+    # Add recurring rule for Mon, Wed, Fri (13:00 - 14:00)
+    res_rec = client.post("/time-blocks/weekly", json={
+        "weekdays": ["Monday", "Wednesday", "Friday"],
+        "start_time": "13:00",
+        "end_time": "14:00"
+    })
+    assert res_rec.status_code == 200
+    rule_id = res_rec.json()["rule"]["id"]
+
+    # Add one-off busy block for tomorrow
+    tomorrow = date.today() + timedelta(days=1)
+    client.post("/time-blocks", json={
+        "date": tomorrow.isoformat(),
+        "start_time": "16:00",
+        "end_time": "17:00"
+    })
+
+    # Find the date corresponding to Wednesday in current horizon
+    horizon_dates = [date.today() + timedelta(days=i) for i in range(7)]
+    wed_date = next((d for d in horizon_dates if d.weekday() == 2), None)
+    mon_date = next((d for d in horizon_dates if d.weekday() == 0), None)
+    fri_date = next((d for d in horizon_dates if d.weekday() == 4), None)
+
+    assert wed_date is not None, "Wednesday should exist in 7-day horizon"
+
+    # Delete Wednesday's occurrence only via DELETE /time-blocks/block
+    res_del = client.delete(f"/time-blocks/block?date={wed_date.isoformat()}&start_time=13:00&end_time=14:00")
+    assert res_del.status_code == 200
+    assert "occurrence removed" in res_del.json()["message"]
+
+    # Verify recurring rule still retains all original weekdays [0, 2, 4]
+    rules = client.get("/time-blocks/recurring").json()
+    assert len(rules) == 1
+    assert rules[0]["id"] == rule_id
+    assert rules[0]["weekdays"] == [0, 2, 4]
+
+    # Verify exception is recorded
+    exceptions = client.get("/time-blocks/exceptions").json()
+    assert any(e["rule_id"] == rule_id and e["exception_date"] == wed_date.isoformat() for e in exceptions)
+
+    # Verify Wednesday does NOT have the 13:00-14:00 busy block, but Monday/Friday do
+    effective_blocks = client.get("/time-blocks").json()
+    wed_blocks = [b for b in effective_blocks if b["date"] == wed_date.isoformat() and b["start_time"] == "13:00"]
+    assert len(wed_blocks) == 0
+
+    if mon_date and mon_date != wed_date:
+        mon_blocks = [b for b in effective_blocks if b["date"] == mon_date.isoformat() and b["start_time"] == "13:00"]
+        assert len(mon_blocks) == 1
+    if fri_date and fri_date != wed_date:
+        fri_blocks = [b for b in effective_blocks if b["date"] == fri_date.isoformat() and b["start_time"] == "13:00"]
+        assert len(fri_blocks) == 1
+
+    # Verify the next week's Wednesday (wed_date + 7 days) still HAS the busy block!
+    next_wed = wed_date + timedelta(days=7)
+    next_blocks = state_module.get_effective_time_blocks_for_date(next_wed)
+    next_wed_blocks = [b for b in next_blocks if b.start_time == "13:00" and b.end_time == "14:00"]
+    assert len(next_wed_blocks) == 1, "Next week's Wednesday must remain active"
+
+    # Verify one-off block on tomorrow still remains
+    one_off = [b for b in effective_blocks if b["date"] == tomorrow.isoformat() and b["start_time"] == "16:00"]
+    assert len(one_off) == 1
+    assert one_off[0]["is_recurring"] is False
+
+    # Test idempotency: deleting the same occurrence again does not fail or duplicate
+    res_del_dup = client.delete(f"/time-blocks/block?date={wed_date.isoformat()}&start_time=13:00&end_time=14:00")
+    assert res_del_dup.status_code == 200
+    exceptions_after_dup = client.get("/time-blocks/exceptions").json()
+    assert len([e for e in exceptions_after_dup if e["rule_id"] == rule_id and e["exception_date"] == wed_date.isoformat()]) == 1
+
+    # Test persistence across reinitialization
+    test_db = tmp_path / "persistence_test.db"
+    state_module.init_state(test_db)
+    # Re-run rule creation and removal on isolated test_db
+    client.post("/time-blocks/weekly", json={
+        "weekdays": ["Monday", "Wednesday", "Friday"],
+        "start_time": "13:00",
+        "end_time": "14:00"
+    })
+    client.delete(f"/time-blocks/block?date={wed_date.isoformat()}&start_time=13:00&end_time=14:00")
+    # Reinitialize state
+    state_module.init_state(test_db)
+    reloaded_rules = client.get("/time-blocks/recurring").json()
+    assert len(reloaded_rules) == 1
+    assert reloaded_rules[0]["weekdays"] == [0, 2, 4]
+    reloaded_effective = client.get("/time-blocks").json()
+    reloaded_wed = [b for b in reloaded_effective if b["date"] == wed_date.isoformat() and b["start_time"] == "13:00"]
+    assert len(reloaded_wed) == 0
+
+
+def test_recurring_busy_block_scoped_exceptions_and_series_removal():
+    client.delete("/tasks")
+    client.delete("/availability")
+    client.delete("/time-blocks")
+
+    # Add Rule 1: Mon, Wed (10:00 - 11:00)
+    res1 = client.post("/time-blocks/weekly", json={
+        "weekdays": ["Monday", "Wednesday"],
+        "start_time": "10:00",
+        "end_time": "11:00"
+    })
+    rule1_id = res1.json()["rule"]["id"]
+
+    # Add Rule 2: Wed (15:00 - 16:00) on the same weekday
+    res2 = client.post("/time-blocks/weekly", json={
+        "weekdays": ["Wednesday"],
+        "start_time": "15:00",
+        "end_time": "16:00"
+    })
+    rule2_id = res2.json()["rule"]["id"]
+
+    horizon_dates = [date.today() + timedelta(days=i) for i in range(7)]
+    wed_date = next((d for d in horizon_dates if d.weekday() == 2), None)
+    assert wed_date is not None
+
+    # Delete occurrence of Rule 1 on wed_date
+    res_del1 = client.delete(f"/time-blocks/block?date={wed_date.isoformat()}&start_time=10:00&end_time=11:00")
+    assert res_del1.status_code == 200
+
+    # Rule 2 on wed_date must NOT be affected!
+    effective = client.get("/time-blocks").json()
+    r1_wed = [b for b in effective if b["date"] == wed_date.isoformat() and b["start_time"] == "10:00"]
+    r2_wed = [b for b in effective if b["date"] == wed_date.isoformat() and b["start_time"] == "15:00"]
+    assert len(r1_wed) == 0, "Rule 1 on wed_date should be suppressed"
+    assert len(r2_wed) == 1, "Rule 2 on wed_date must remain unaffected"
+
+    # Series removal of Rule 1: removes rule 1 and its exception, but preserves Rule 2
+    res_del_series = client.delete(f"/time-blocks/weekly/{rule1_id}")
+    assert res_del_series.status_code == 200
+    assert len(client.get("/time-blocks/recurring").json()) == 1
+
+    # Exceptions for Rule 1 should be gone
+    exceptions = client.get("/time-blocks/exceptions").json()
+    assert not any(e["rule_id"] == rule1_id for e in exceptions)
+
+    # Rule 2 still active
+    effective2 = client.get("/time-blocks").json()
+    r2_remaining = [b for b in effective2 if b["date"] == wed_date.isoformat() and b["start_time"] == "15:00"]
+    assert len(r2_remaining) == 1
+
+
+def test_recurring_busy_block_series_removal_and_clear_all():
+    client.delete("/tasks")
+    client.delete("/availability")
+    client.delete("/time-blocks")
+
+    # Add recurring rule for Sat, Sun
+    res_rec = client.post("/time-blocks/weekly", json={
+        "weekdays": ["Saturday", "Sunday"],
+        "start_time": "10:00",
+        "end_time": "12:00"
+    })
+    rule_id = res_rec.json()["rule"]["id"]
+
+    # Add one-off block on tomorrow (future date to guarantee validity)
+    tomorrow = (date.today() + timedelta(days=1)).isoformat()
+    res_one_off = client.post("/time-blocks", json={
+        "date": tomorrow,
+        "start_time": "15:00",
+        "end_time": "16:00"
+    })
+    assert res_one_off.status_code == 200
+
+    # Delete recurring series via DELETE /time-blocks/weekly/{rule_id}
+    res_del_series = client.delete(f"/time-blocks/weekly/{rule_id}")
+    assert res_del_series.status_code == 200
+    assert "removed successfully" in res_del_series.json()["message"]
+
+    # Recurring rule is gone
+    assert len(client.get("/time-blocks/recurring").json()) == 0
+
+    # One-off block remains
+    remaining = client.get("/time-blocks").json()
+    assert len(remaining) == 1
+    assert remaining[0]["start_time"] == "15:00"
+
+    # Clear all time blocks
+    res_clear = client.delete("/time-blocks")
+    assert res_clear.status_code == 200
+    assert len(client.get("/time-blocks").json()) == 0
+    assert len(client.get("/time-blocks/recurring").json()) == 0
+    assert len(client.get("/time-blocks/exceptions").json()) == 0
+
+
+def test_schema_migration_for_recurring_exceptions(tmp_path):
+    # Simulate an older database that has recurring_busy_blocks but no recurring_busy_exceptions table
+    legacy_db = tmp_path / "legacy.db"
+    conn = sqlite3.connect(str(legacy_db))
+    conn.execute("""
+        CREATE TABLE recurring_busy_blocks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            weekdays TEXT NOT NULL,
+            start_time TEXT NOT NULL,
+            end_time TEXT NOT NULL,
+            type TEXT NOT NULL DEFAULT 'busy',
+            UNIQUE(weekdays, start_time, end_time, type)
+        );
+    """)
+    conn.execute("INSERT INTO recurring_busy_blocks (weekdays, start_time, end_time, type) VALUES ('[0, 2]', '09:00', '10:00', 'busy');")
+    conn.commit()
+    conn.close()
+
+    # Initialize state with this legacy db
+    state_module.init_state(legacy_db)
+
+    # Verify the rule was loaded without error
+    rules = client.get("/time-blocks/recurring").json()
+    assert len(rules) == 1
+    assert rules[0]["weekdays"] == [0, 2]
+
+    # Verify recurring_busy_exceptions table was created and can store exceptions
+    tomorrow = (date.today() + timedelta(days=1)).isoformat()
+    db.add_recurring_busy_exception(rules[0]["id"], tomorrow, db_path=legacy_db)
+    exc_list = db.get_recurring_busy_exceptions(db_path=legacy_db)
+    assert len(exc_list) == 1
+    assert exc_list[0]["rule_id"] == rules[0]["id"]
+    assert exc_list[0]["exception_date"] == tomorrow

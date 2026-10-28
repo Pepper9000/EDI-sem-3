@@ -69,11 +69,26 @@ def clear_time_blocks():
         raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
     state_module.time_blocks.clear()
     state_module.recurring_busy_rules.clear()
+    state_module.recurring_busy_exceptions.clear()
     return {"message": "All time blocks cleared"}
 
 
 @router.delete("/time-blocks/block")
-def delete_time_block(date: str, start_time: str, end_time: str):
+def delete_time_block(date: str, start_time: str, end_time: str, rule_id: int | None = None):
+    if rule_id is not None:
+        rule = next((r for r in state_module.recurring_busy_rules if r["id"] == rule_id), None)
+        if rule and rule["start_time"] == start_time and rule["end_time"] == end_time:
+            try:
+                db.add_recurring_busy_exception(rule["id"], date, db_path=state_module.active_db_path)
+            except Exception as exc:
+                raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
+            state_module.recurring_busy_exceptions.add((rule["id"], date))
+            return {
+                "message": f"Busy block occurrence removed for {date}",
+                "rule_id": rule["id"],
+                "date": date,
+            }
+
     matching = any(
         str(b.date) == date and b.start_time == start_time and b.end_time == end_time
         for b in state_module.time_blocks
@@ -84,10 +99,18 @@ def delete_time_block(date: str, start_time: str, end_time: str):
             if rule["start_time"] == start_time and rule["end_time"] == end_time:
                 try:
                     d_obj = datetime.strptime(date, "%Y-%m-%d").date()
-                    if d_obj.weekday() in set(rule.get("weekdays", [])):
-                        db.delete_recurring_busy_rule(rule["id"], db_path=state_module.active_db_path)
-                        state_module.recurring_busy_rules.remove(rule)
-                        return {"message": "Busy block removed"}
+                    target_weekday = d_obj.weekday()
+                    if target_weekday in set(rule.get("weekdays", [])):
+                        try:
+                            db.add_recurring_busy_exception(rule["id"], date, db_path=state_module.active_db_path)
+                        except Exception as exc:
+                            raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
+                        state_module.recurring_busy_exceptions.add((rule["id"], date))
+                        return {
+                            "message": f"Busy block occurrence removed for {date}",
+                            "rule_id": rule["id"],
+                            "date": date,
+                        }
                 except Exception:
                     pass
         raise HTTPException(status_code=404, detail="Time block not found")
@@ -169,7 +192,24 @@ def delete_recurring_time_block(rule_id: int):
     state_module.recurring_busy_rules = [
         r for r in state_module.recurring_busy_rules if r["id"] != rule_id
     ]
+    state_module.recurring_busy_exceptions = {
+        (rid, ed) for (rid, ed) in state_module.recurring_busy_exceptions if rid != rule_id
+    }
     return {"message": "Recurring busy rule removed successfully"}
+
+
+@router.get("/time-blocks/exceptions")
+def get_time_block_exceptions(rule_id: int | None = None):
+    if rule_id is not None:
+        return [
+            {"rule_id": rid, "exception_date": ed}
+            for (rid, ed) in sorted(state_module.recurring_busy_exceptions)
+            if rid == rule_id
+        ]
+    return [
+        {"rule_id": rid, "exception_date": ed}
+        for (rid, ed) in sorted(state_module.recurring_busy_exceptions)
+    ]
 
 
 @router.post("/availability")

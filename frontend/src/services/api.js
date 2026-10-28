@@ -70,6 +70,7 @@ const api = {
     body: JSON.stringify(payload),
   }),
   deleteWeeklyTimeBlock: (ruleId) => request(`/time-blocks/weekly/${ruleId}`, { method: 'DELETE' }),
+  clearTimeBlocks: () => request('/time-blocks', { method: 'DELETE' }),
   getAvailability: () => request('/availability'),
   addAvailability: async (window) => {
     const payload = await request('/availability', {

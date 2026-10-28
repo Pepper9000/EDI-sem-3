@@ -89,6 +89,16 @@ def init_db(db_path: Path | str | None = None) -> None:
             """)
 
             conn.execute("""
+                CREATE TABLE IF NOT EXISTS recurring_busy_exceptions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    rule_id INTEGER NOT NULL,
+                    exception_date TEXT NOT NULL,
+                    UNIQUE(rule_id, exception_date),
+                    FOREIGN KEY(rule_id) REFERENCES recurring_busy_blocks(id) ON DELETE CASCADE
+                );
+            """)
+
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS settings (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
@@ -215,6 +225,12 @@ def load_all(db_path: Path | str | None = None) -> dict[str, Any]:
                 "type": row["type"],
             })
 
+        # Load recurring_busy_exceptions
+        cursor = conn.execute("SELECT rule_id, exception_date FROM recurring_busy_exceptions")
+        recurring_busy_exceptions: set[tuple[int, str]] = {
+            (row["rule_id"], row["exception_date"]) for row in cursor.fetchall()
+        }
+
         # Load settings
         cursor = conn.execute("SELECT key, value FROM settings")
         settings: dict[str, Any] = {}
@@ -282,6 +298,7 @@ def load_all(db_path: Path | str | None = None) -> dict[str, Any]:
             "availability": availability,
             "time_blocks": time_blocks,
             "recurring_busy_rules": recurring_busy_rules,
+            "recurring_busy_exceptions": recurring_busy_exceptions,
             "settings": parsed_settings,
             "feedback": feedback,
             "daily_checkins": daily_checkins,
@@ -599,7 +616,78 @@ def delete_recurring_busy_rule(rule_id: int, db_path: Path | str | None = None) 
     conn = get_connection(db_path)
     try:
         with conn:
+            conn.execute("DELETE FROM recurring_busy_exceptions WHERE rule_id = ?", (rule_id,))
             cursor = conn.execute("DELETE FROM recurring_busy_blocks WHERE id = ?", (rule_id,))
+            return cursor.rowcount > 0
+    finally:
+        conn.close()
+
+
+def add_recurring_busy_exception(
+    rule_id: int, exception_date: str, db_path: Path | str | None = None
+) -> bool:
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            cursor = conn.execute(
+                """
+                INSERT OR IGNORE INTO recurring_busy_exceptions (rule_id, exception_date)
+                VALUES (?, ?)
+                """,
+                (rule_id, exception_date),
+            )
+            return cursor.rowcount > 0
+    finally:
+        conn.close()
+
+
+def get_recurring_busy_exceptions(
+    rule_id: int | None = None, db_path: Path | str | None = None
+) -> list[dict[str, Any]]:
+    conn = get_connection(db_path)
+    try:
+        if rule_id is not None:
+            cursor = conn.execute(
+                "SELECT id, rule_id, exception_date FROM recurring_busy_exceptions WHERE rule_id = ? ORDER BY exception_date",
+                (rule_id,),
+            )
+        else:
+            cursor = conn.execute(
+                "SELECT id, rule_id, exception_date FROM recurring_busy_exceptions ORDER BY rule_id, exception_date"
+            )
+        return [
+            {"id": row["id"], "rule_id": row["rule_id"], "exception_date": row["exception_date"]}
+            for row in cursor.fetchall()
+        ]
+    finally:
+        conn.close()
+
+
+def delete_recurring_busy_exception(
+    rule_id: int, exception_date: str, db_path: Path | str | None = None
+) -> bool:
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            cursor = conn.execute(
+                "DELETE FROM recurring_busy_exceptions WHERE rule_id = ? AND exception_date = ?",
+                (rule_id, exception_date),
+            )
+            return cursor.rowcount > 0
+    finally:
+        conn.close()
+
+
+def update_recurring_busy_rule_weekdays(
+    rule_id: int, weekdays: list[int | str], db_path: Path | str | None = None
+) -> bool:
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            cursor = conn.execute(
+                "UPDATE recurring_busy_blocks SET weekdays = ? WHERE id = ?",
+                (json.dumps(weekdays), rule_id),
+            )
             return cursor.rowcount > 0
     finally:
         conn.close()
@@ -609,8 +697,9 @@ def clear_time_blocks(db_path: Path | str | None = None) -> None:
     conn = get_connection(db_path)
     try:
         with conn:
-            conn.execute("DELETE FROM time_blocks")
+            conn.execute("DELETE FROM recurring_busy_exceptions")
             conn.execute("DELETE FROM recurring_busy_blocks")
+            conn.execute("DELETE FROM time_blocks")
     finally:
         conn.close()
 

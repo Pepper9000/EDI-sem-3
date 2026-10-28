@@ -291,7 +291,15 @@ function App() {
     })
   }
 
-  const handleToggleTaskCompletion = async (taskId, completed) => {
+  const handleToggleTaskCompletion = async (taskId, completed, sessionInfo = null) => {
+    if (completed && sessionInfo?.session_count > 1) {
+      const taskName = sessionInfo.original_task_name || sessionInfo.task || 'This task'
+      const totalDur = sessionInfo.total_duration || sessionInfo.duration
+      const ok = window.confirm(
+        `"${taskName}" is split into ${sessionInfo.session_count} scheduled sessions (${formatMinutes(totalDur)} total).\n\nMarking this task complete will finish all sessions and remove them from your active schedule. Continue?`
+      )
+      if (!ok) return
+    }
     const actionKey = `task-completion-${taskId}`
     await runAction(actionKey, async () => {
       const result = await api.setTaskCompletion(taskId, completed)
@@ -393,9 +401,39 @@ function App() {
   }
 
   const handleBusyBlockDelete = async (block) => {
+    const isRec = Boolean(block.is_recurring)
+    if (isRec) {
+      const ok = window.confirm(
+        `Remove this busy block occurrence on ${block.date} (${block.start_time}–${block.end_time})? Remaining recurring days will stay scheduled.`
+      )
+      if (!ok) return
+    }
     await runAction('delete-busy-block', async () => {
-      await api.deleteTimeBlock(block)
-      setStatusMessage('Busy block removed.')
+      const result = await api.deleteTimeBlock(block)
+      setStatusMessage(result.message || 'Busy block removed.')
+      await refreshDashboard()
+    })
+  }
+
+  const handleRecurringBusyRuleDelete = async (ruleId) => {
+    if (!ruleId) return
+    const ok = window.confirm('Remove this recurring busy series across all weekdays?')
+    if (!ok) return
+    await runAction('delete-busy-block', async () => {
+      const result = await api.deleteWeeklyTimeBlock(ruleId)
+      setStatusMessage(result.message || 'Recurring busy rule removed.')
+      await refreshDashboard()
+    })
+  }
+
+  const handleClearAllBusyBlocks = async () => {
+    const ok = window.confirm(
+      'Clear all busy blocks? This will remove all single and recurring busy commitments across the planning horizon.'
+    )
+    if (!ok) return
+    await runAction('clear-busy-blocks', async () => {
+      const result = await api.clearTimeBlocks()
+      setStatusMessage(result.message || 'All busy blocks cleared.')
       await refreshDashboard()
     })
   }
@@ -1425,23 +1463,64 @@ function App() {
                 )) : <p className="empty-note">No availability windows configured for {selectedDay.short_date || activeDate}.</p>}
                 {selectedDayBusyBlocks.length ? (
                   <div className="busy-blocks-sublist" style={{ marginTop: '10px', paddingTop: '8px', borderTop: '1px dashed #253945' }}>
-                    <span style={{ fontSize: '11px', fontWeight: 600, color: '#fca5a5', textTransform: 'uppercase', letterSpacing: '0.04em', display: 'block', marginBottom: '6px' }}>
-                      Busy / External Events ({selectedDayBusyBlocks.length})
-                    </span>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                      <span style={{ fontSize: '11px', fontWeight: 600, color: '#fca5a5', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                        Busy / External Events ({selectedDayBusyBlocks.length})
+                      </span>
+                      {timeBlocks.length > 0 && (
+                        <button
+                          type="button"
+                          className="text-link"
+                          style={{ color: '#f87171', fontSize: '10px' }}
+                          onClick={handleClearAllBusyBlocks}
+                          disabled={Boolean(busy)}
+                          title="Clear all busy blocks across the horizon"
+                        >
+                          Clear all busy
+                        </button>
+                      )}
+                    </div>
                     {selectedDayBusyBlocks.map((block, index) => (
                       <div className="window-row busy-block-row" key={`busy-disp-${block.date}-${block.start_time}-${block.end_time}-${index}`}>
                         <span className="window-date" style={{ color: '#ef4444' }}>⛔ Busy {block.is_recurring ? '(Weekly)' : ''}</span>
                         <strong>{block.start_time} <span>–</span> {block.end_time}</strong>
-                        <button
-                          className="icon-button"
-                          type="button"
-                          aria-label={`Remove busy block ${block.start_time} to ${block.end_time}`}
-                          onClick={() => handleBusyBlockDelete(block)}
-                          disabled={Boolean(busy)}
-                          title="Remove busy block"
-                        >
-                          ×
-                        </button>
+                        {block.is_recurring ? (
+                          <div style={{ display: 'flex', gap: '4px' }}>
+                            <button
+                              className="button button-quiet button-small"
+                              style={{ minHeight: '24px', padding: '0 6px', fontSize: '10px', color: '#fca5a5' }}
+                              type="button"
+                              aria-label={`Remove occurrence of busy block on ${block.date}`}
+                              onClick={() => handleBusyBlockDelete(block)}
+                              disabled={Boolean(busy)}
+                              title="Remove only this day's occurrence"
+                            >
+                              This day
+                            </button>
+                            <button
+                              className="button button-quiet button-small"
+                              style={{ minHeight: '24px', padding: '0 6px', fontSize: '10px', color: '#ef4444' }}
+                              type="button"
+                              aria-label="Remove recurring busy series"
+                              onClick={() => handleRecurringBusyRuleDelete(block.recurring_rule_id)}
+                              disabled={Boolean(busy)}
+                              title="Remove recurring series for all weekdays"
+                            >
+                              Series
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            className="icon-button"
+                            type="button"
+                            aria-label={`Remove busy block ${block.start_time} to ${block.end_time}`}
+                            onClick={() => handleBusyBlockDelete(block)}
+                            disabled={Boolean(busy)}
+                            title="Remove busy block"
+                          >
+                            ×
+                          </button>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -1819,12 +1898,12 @@ function App() {
                               <button
                                 className="complete-task-btn"
                                 type="button"
-                                title="Complete task"
-                                aria-label={`Complete ${entry.task}`}
-                                onClick={() => handleToggleTaskCompletion(entry.task_id, true)}
+                                title={entry.session_count > 1 ? `Complete entire task (${entry.session_count} parts)` : 'Complete task'}
+                                aria-label={entry.session_count > 1 ? `Complete entire task ${entry.original_task_name || entry.task}` : `Complete ${entry.task}`}
+                                onClick={() => handleToggleTaskCompletion(entry.task_id, true, entry)}
                                 disabled={Boolean(busy)}
                               >
-                                ✓ Complete task
+                                {entry.session_count > 1 ? '✓ Complete entire task' : '✓ Complete task'}
                               </button>
                               <button
                                 className="edit-task-btn"
@@ -2243,6 +2322,7 @@ function App() {
                               key={task.session_index != null ? `cal-task-${task.task_id}-${task.session_index}` : (task.task_id || task.task)}
                               className={`calendar-task-block ${isSelected ? 'selected' : ''}`}
                               style={{ top: `${Math.max(0, top)}px`, height: `${height}px` }}
+                              title={`${task.task} (${task.duration}m${task.total_duration && task.total_duration !== task.duration ? ` of ${task.total_duration}m total` : ''})`}
                               draggable={!busy}
                               onDragStart={(e) => handleDragStart(e, task, day.date)}
                               onDragEnd={handleDragEnd}
@@ -2295,7 +2375,15 @@ function App() {
                   </div>
 
                   <div className="details-grid">
-                    <div><span>Duration</span><strong>{formatMinutes(selectedTaskDetails.duration)}</strong></div>
+                    <div>
+                      <span>Duration</span>
+                      <strong>
+                        {formatMinutes(selectedTaskDetails.duration)}
+                        {selectedTaskDetails.total_duration && selectedTaskDetails.total_duration !== selectedTaskDetails.duration
+                          ? ` (of ${formatMinutes(selectedTaskDetails.total_duration)} total)`
+                          : ''}
+                      </strong>
+                    </div>
                     <div><span>Difficulty</span><strong>{selectedTaskDetails.difficulty}/5</strong></div>
                     <div><span>Importance</span><strong>{selectedTaskDetails.importance}/5</strong></div>
                     <div><span>Deadline</span><strong>{selectedTaskDetails.deadline || 'None'}</strong></div>
@@ -2325,24 +2413,31 @@ function App() {
                     const rawId = selectedTaskDetails.task_id != null ? selectedTaskDetails.task_id : selectedTaskDetails.id
                     const rawTask = tasks.find((t) => t.id === rawId)
                     return rawTask ? (
-                      <div style={{ display: 'flex', gap: '8px', marginBottom: '14px' }}>
-                        <button
-                          className={rawTask.completed ? 'button button-quiet reopen-task-btn' : 'button button-quiet complete-task-btn'}
-                          type="button"
-                          onClick={() => handleToggleTaskCompletion(rawId, !rawTask.completed)}
-                          disabled={Boolean(busy)}
-                        >
-                          {rawTask.completed ? 'Reopen task' : '✓ Complete task'}
-                        </button>
-                        <button
-                          className="button button-secondary"
-                          type="button"
-                          onClick={() => handleOpenEdit(rawTask)}
-                          disabled={Boolean(busy)}
-                        >
-                          Edit Task Attributes…
-                        </button>
-                      </div>
+                      <>
+                        {selectedTaskDetails.session_count > 1 ? (
+                          <div style={{ fontSize: '11px', color: '#93c5fd', marginBottom: '10px', background: 'rgba(30, 41, 59, 0.6)', border: '1px solid #334155', borderRadius: '5px', padding: '6px 9px', lineHeight: 1.4 }}>
+                            <strong>Split session:</strong> Part {selectedTaskDetails.session_index} of {selectedTaskDetails.session_count} ({formatMinutes(selectedTaskDetails.duration)}). Completing will mark all {selectedTaskDetails.session_count} parts finished.
+                          </div>
+                        ) : null}
+                        <div style={{ display: 'flex', gap: '8px', marginBottom: '14px' }}>
+                          <button
+                            className={rawTask.completed ? 'button button-quiet reopen-task-btn' : 'button button-quiet complete-task-btn'}
+                            type="button"
+                            onClick={() => handleToggleTaskCompletion(rawId, !rawTask.completed, selectedTaskDetails)}
+                            disabled={Boolean(busy)}
+                          >
+                            {rawTask.completed ? 'Reopen task' : selectedTaskDetails.session_count > 1 ? '✓ Complete entire task' : '✓ Complete task'}
+                          </button>
+                          <button
+                            className="button button-secondary"
+                            type="button"
+                            onClick={() => handleOpenEdit(rawTask)}
+                            disabled={Boolean(busy)}
+                          >
+                            Edit Task Attributes…
+                          </button>
+                        </div>
+                      </>
                     ) : null
                   })()}
 

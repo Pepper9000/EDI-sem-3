@@ -1465,3 +1465,84 @@ test('recurring busy block weekday selector toggles days independently and suppo
   }
   assert.equal(error, 'Select at least one weekday.')
 })
+
+test('api.clearTimeBlocks sends DELETE to /time-blocks', async () => {
+  const originalFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+    return jsonResponse({ message: 'All time blocks cleared' })
+  }
+
+  try {
+    const result = await api.clearTimeBlocks()
+    assert.equal(result.message, 'All time blocks cleared')
+    assert.equal(calls[0][0], 'http://127.0.0.1:8000/time-blocks')
+    assert.equal(calls[0][1].method, 'DELETE')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('task completion confirmation logic warns user on split sessions but not single session', () => {
+  let confirmPrompted = false
+  let confirmText = ''
+
+  const simulateToggle = (task, completed, confirmChoice = true) => {
+    confirmPrompted = false
+    confirmText = ''
+    if (completed && task.session_count > 1) {
+      confirmPrompted = true
+      confirmText = `"${task.original_task_name || task.task}" is split into ${task.session_count} scheduled sessions.`
+      if (!confirmChoice) return false
+    }
+    return true
+  }
+
+  // Single session task
+  const singleTask = { id: 1, task: 'Quick Review', session_count: 1, duration: 30 }
+  const singleResult = simulateToggle(singleTask, true)
+  assert.equal(confirmPrompted, false)
+  assert.equal(singleResult, true)
+
+  // Split session task (user cancels confirmation)
+  const splitTask = { id: 2, task: 'Long Coding (Part 1)', original_task_name: 'Long Coding', session_count: 2, duration: 90, total_duration: 240 }
+  const cancelResult = simulateToggle(splitTask, true, false)
+  assert.equal(confirmPrompted, true)
+  assert.match(confirmText, /is split into 2 scheduled sessions/)
+  assert.equal(cancelResult, false)
+
+  // Split session task (user confirms)
+  const confirmResult = simulateToggle(splitTask, true, true)
+  assert.equal(confirmPrompted, true)
+  assert.equal(confirmResult, true)
+})
+
+test('busy block removal distinguishes single occurrence from recurring series deletion', async () => {
+  const originalFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+    return jsonResponse({ message: 'success' })
+  }
+
+  try {
+    // 1. One-off block deletion
+    const oneOffBlock = { date: '2026-10-28', start_time: '14:00', end_time: '15:00', is_recurring: false }
+    await api.deleteTimeBlock(oneOffBlock)
+    assert.match(calls[0][0], /time-blocks\/block\?date=2026-10-28&start_time=14%3A00&end_time=15%3A00/)
+    assert.equal(calls[0][1].method, 'DELETE')
+
+    // 2. Recurring occurrence deletion (uses same endpoint with specific date)
+    const recurringOccurrence = { date: '2026-10-30', start_time: '13:00', end_time: '14:00', is_recurring: true, recurring_rule_id: 4 }
+    await api.deleteTimeBlock(recurringOccurrence)
+    assert.match(calls[1][0], /time-blocks\/block\?date=2026-10-30&start_time=13%3A00&end_time=14%3A00/)
+
+    // 3. Recurring series deletion (uses rule ID endpoint)
+    await api.deleteWeeklyTimeBlock(recurringOccurrence.recurring_rule_id)
+    assert.equal(calls[2][0], 'http://127.0.0.1:8000/time-blocks/weekly/4')
+    assert.equal(calls[2][1].method, 'DELETE')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})

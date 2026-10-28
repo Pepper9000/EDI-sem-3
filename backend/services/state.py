@@ -12,6 +12,7 @@ current_energy = 3
 feedback_data: list[Feedback] = []
 time_blocks: list[TimeBlock] = []
 recurring_busy_rules: list[dict] = []
+recurring_busy_exceptions: set[tuple[int, str]] = set()
 availability_windows: list[Availability] = []
 wearable_data: WearableData | None = None
 next_task_id = 1
@@ -22,7 +23,7 @@ daily_checkins: dict[date, DailyCheckIn] = {}
 
 def init_state(db_path: Path | str | None = None) -> None:
     global active_db_path, tasks, current_energy, feedback_data, time_blocks
-    global recurring_busy_rules, availability_windows, wearable_data, next_task_id, end_of_day, manual_placements
+    global recurring_busy_rules, recurring_busy_exceptions, availability_windows, wearable_data, next_task_id, end_of_day, manual_placements
     global daily_checkins
 
     target_path = Path(db_path).resolve() if db_path else db.get_default_db_path()
@@ -34,6 +35,7 @@ def init_state(db_path: Path | str | None = None) -> None:
     availability_windows = data["availability"]
     time_blocks = data["time_blocks"]
     recurring_busy_rules = data.get("recurring_busy_rules", [])
+    recurring_busy_exceptions = set(data.get("recurring_busy_exceptions", set()))
     current_energy = data["settings"]["current_energy"]
     end_of_day = data["settings"]["end_of_day"]
     wearable_data = data["settings"]["wearable_data"]
@@ -151,8 +153,8 @@ def add_availability_window(window: Availability) -> bool:
 
 
 def conflicts_with_busy(start: int, end: int, schedule_date: date) -> bool:
-    for block in time_blocks:
-        if block.type != "busy" or block.date != schedule_date:
+    for block in get_effective_time_blocks_for_date(schedule_date):
+        if block.type != "busy":
             continue
         block_start = time_to_minutes(block.start_time)
         block_end = time_to_minutes(block.end_time)
@@ -196,10 +198,14 @@ def get_effective_time_blocks(horizon_dates: list[date] | None = None) -> list[T
     }
 
     for rule in recurring_busy_rules:
+        rule_id = rule.get("id")
         target_weekdays = set(rule.get("weekdays", []))
         for d in horizon_dates:
+            date_str = str(d)
+            if rule_id is not None and (rule_id, date_str) in recurring_busy_exceptions:
+                continue
             if d.weekday() in target_weekdays:
-                key = (str(d), rule["start_time"], rule["end_time"], rule.get("type", "busy"))
+                key = (date_str, rule["start_time"], rule["end_time"], rule.get("type", "busy"))
                 if key not in existing_keys:
                     existing_keys.add(key)
                     result.append(
@@ -222,7 +228,11 @@ def get_effective_time_blocks_for_date(target_date: date) -> list[TimeBlock]:
         (b.start_time, b.end_time, b.type)
         for b in blocks_for_date
     }
+    date_str = str(target_date)
     for rule in recurring_busy_rules:
+        rule_id = rule.get("id")
+        if rule_id is not None and (rule_id, date_str) in recurring_busy_exceptions:
+            continue
         if target_date.weekday() in set(rule.get("weekdays", [])):
             key = (rule["start_time"], rule["end_time"], rule.get("type", "busy"))
             if key not in existing_keys:
