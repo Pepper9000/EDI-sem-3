@@ -1,4 +1,4 @@
-from datetime import date as dt_date
+from datetime import datetime, date as dt_date
 from fastapi import APIRouter, HTTPException, Query
 
 from models.schemas import DailyCheckIn
@@ -9,8 +9,64 @@ from services.readiness import calculate_readiness
 router = APIRouter()
 
 
+def parse_sleep_interval(
+    sleep_start: str, sleep_end: str, now: datetime | None = None
+) -> tuple[float, dt_date]:
+    try:
+        start_dt = datetime.fromisoformat(sleep_start)
+        end_dt = datetime.fromisoformat(sleep_end)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid sleep datetime format: {exc}. Use ISO format (YYYY-MM-DDTHH:MM)."
+        ) from exc
+
+    if (start_dt.tzinfo is None) != (end_dt.tzinfo is None):
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot mix timezone-aware and timezone-naive sleep datetimes."
+        )
+
+    if end_dt <= start_dt:
+        raise HTTPException(
+            status_code=400,
+            detail="Wake-up time must be after sleep start time."
+        )
+
+    duration_seconds = (end_dt - start_dt).total_seconds()
+    duration_hours = round(duration_seconds / 3600.0, 2)
+    if duration_hours <= 0.0 or duration_hours > 24.0:
+        raise HTTPException(
+            status_code=400,
+            detail="Sleep duration must be greater than 0 and cannot exceed 24 hours."
+        )
+
+    current_now = (
+        now
+        if now is not None
+        else (datetime.now(end_dt.tzinfo) if end_dt.tzinfo is not None else datetime.now())
+    )
+    if end_dt > current_now:
+        raise HTTPException(
+            status_code=400,
+            detail="Wake-up time cannot be in the future. Check-ins record actual past or completed sleep."
+        )
+
+    return duration_hours, end_dt.date()
+
+
 @router.post("/readiness")
 def record_daily_checkin(checkin: DailyCheckIn):
+    if checkin.sleep_start and checkin.sleep_end:
+        duration_hours, wake_date = parse_sleep_interval(checkin.sleep_start, checkin.sleep_end)
+        checkin.sleep_hours = duration_hours
+        checkin.date = wake_date
+    elif checkin.sleep_start or checkin.sleep_end:
+        raise HTTPException(
+            status_code=400,
+            detail="Both sleep_start and sleep_end must be provided together."
+        )
+
     try:
         db.save_daily_checkin(checkin, db_path=state_module.active_db_path)
     except Exception as exc:

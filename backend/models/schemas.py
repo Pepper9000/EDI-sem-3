@@ -40,6 +40,8 @@ class DailyCheckIn(BaseModel):
     energy: int = Field(ge=1, le=5)
     sleep_hours: float | None = Field(default=None, ge=0.0, le=24.0)
     sleep_quality: int | None = Field(default=None, ge=1, le=5)
+    sleep_start: str | None = None
+    sleep_end: str | None = None
 
 
 class Feedback(BaseModel):
@@ -60,7 +62,17 @@ class Feedback(BaseModel):
 
 
 class TimeBlock(BaseModel):
+    id: int | None = None
     date: date
+    start_time: str
+    end_time: str
+    type: str = "busy"
+    is_recurring: bool = False
+    recurring_rule_id: int | None = None
+
+
+class WeeklyTimeBlockRequest(BaseModel):
+    weekdays: list[str | int] = Field(..., min_length=1)
     start_time: str
     end_time: str
     type: str = "busy"

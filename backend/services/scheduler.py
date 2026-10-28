@@ -234,6 +234,38 @@ def build_task_explanation(
     return explanation
 
 
+def get_free_contiguous_chunks(
+    candidate_date: date, reserved_intervals: list[tuple[int, int]] | None, cutoff: int
+) -> list[tuple[int, int]]:
+    """Returns sorted non-overlapping (start_minute, end_minute) free contiguous intervals."""
+    free_intervals = state_module.get_free_intervals(candidate_date)
+    if not free_intervals:
+        return []
+
+    reserved = sorted(reserved_intervals or [])
+    chunks: list[tuple[int, int]] = []
+
+    for win_start, win_end in free_intervals:
+        effective_end = min(win_end, cutoff)
+        if win_start >= effective_end:
+            continue
+
+        overlapping: list[tuple[int, int]] = []
+        for r_start, r_end in reserved:
+            if r_end > win_start and r_start < effective_end:
+                overlapping.append((max(win_start, r_start), min(effective_end, r_end)))
+
+        cursor = win_start
+        for o_start, o_end in sorted(overlapping):
+            if o_start > cursor:
+                chunks.append((cursor, o_start))
+            cursor = max(cursor, o_end)
+        if cursor < effective_end:
+            chunks.append((cursor, effective_end))
+
+    return [c for c in chunks if c[1] > c[0]]
+
+
 def generate_schedule_payload(target_date_str: str | None = None) -> dict:
     planning_start = date.today()
     horizon_dates = [planning_start + timedelta(days=i) for i in range(7)]
@@ -277,6 +309,9 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
             "difficulty": task.difficulty,
             "importance": task.importance,
             "duration": task.duration,
+            "total_duration": task.duration,
+            "session_index": 1,
+            "session_count": 1,
             "deadline": str(task.deadline) if task.deadline else None,
             "type": "unscheduled",
             "reason": "No availability windows have been configured yet.",
@@ -439,6 +474,9 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
             "difficulty": task.difficulty,
             "importance": task.importance,
             "duration": task.duration,
+            "total_duration": task.duration,
+            "session_index": 1,
+            "session_count": 1,
             "deadline": str(task.deadline) if task.deadline else None,
             "start_time": p_start_str,
             "end_time": state_module.minutes_to_time(p_end),
@@ -456,79 +494,133 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
         manually_placed_ids.add(task.id)
 
     # Schedule remaining unplaced tasks
+    MIN_SESSION_DURATION = 30
+
     for item in scored_tasks:
         task = item["task"]
         if task.id in manually_placed_ids:
             continue
 
-        placed = False
+        # Soft weekday preference: partition feasible dates before deadline into weekdays then weekends
+        feasible_dates = [d for d in horizon_dates if task.deadline is None or d <= task.deadline]
+        weekdays = [d for d in feasible_dates if d.weekday() < 5]
+        weekends = [d for d in feasible_dates if d.weekday() >= 5]
+        candidate_dates = weekdays + weekends
 
-        for candidate_date in horizon_dates:
-            # Enforce deadline constraint: never schedule past task deadline
-            if task.deadline is not None and candidate_date > task.deadline:
+        task_sessions: list[tuple[date, int, int, int]] = []
+        remaining_duration = task.duration
+
+        # If deadline is today and today cannot hold the full task, respect strict deadline constraint:
+        if task.deadline is not None and task.deadline == planning_start:
+            today_capacity = sum(
+                (c[1] - c[0])
+                for c in get_free_contiguous_chunks(planning_start, day_reserved[planning_start], cutoff)
+            )
+            if today_capacity < task.duration:
+                # Cannot complete before today's deadline; leave unscheduled
+                candidate_dates = []
+
+        # Allocate feasible sessions across candidate dates
+        for candidate_date in candidate_dates:
+            if remaining_duration <= 0:
                 break
 
-            slot = state_module.find_task_slot(task.duration, candidate_date, day_reserved[candidate_date])
-            if slot is not None:
-                day_reserved[candidate_date].append((slot, slot + task.duration))
-                start_time = state_module.minutes_to_time(slot)
-                end_time = state_module.minutes_to_time(slot + task.duration)
-                is_today = (candidate_date == planning_start)
+            chunks = get_free_contiguous_chunks(candidate_date, day_reserved[candidate_date], cutoff)
+            if not chunks:
+                continue
 
-                has_busy_avoided = any(
-                    block.type == "busy" and block.date == candidate_date
-                    for block in state_module.time_blocks
-                )
+            for c_start, c_end in chunks:
+                if remaining_duration <= 0:
+                    break
+                chunk_len = c_end - c_start
+                if chunk_len < MIN_SESSION_DURATION:
+                    continue
 
-                explanation = build_task_explanation(
-                    task=task,
-                    target_date=candidate_date,
-                    start_time=start_time,
-                    is_manual=False,
-                    user_energy=user_energy,
-                    effective_energy=effective_energy,
-                    urgency=item["urgency"],
-                    probability=item["probability"],
-                    is_model_trained=is_model_trained,
-                    is_today=is_today,
-                    has_busy_avoided=has_busy_avoided,
-                    readiness_info=today_readiness if is_today else None,
-                    has_sleep_data=has_sleep_data if is_today else False,
-                )
+                alloc = min(chunk_len, remaining_duration)
+                leftover = remaining_duration - alloc
+                if 0 < leftover < MIN_SESSION_DURATION:
+                    alloc = remaining_duration - MIN_SESSION_DURATION
+                if alloc < MIN_SESSION_DURATION:
+                    continue
 
-                reason = state_module.build_reason_list(
-                    task=task,
-                    energy_level=user_energy if is_today else None,
-                    urgency=item["urgency"],
-                    probability=item["probability"] if (is_today and is_model_trained) else 0.5,
-                    is_today=is_today,
-                    is_manual=False,
-                )
+                s_start = c_start
+                s_end = c_start + alloc
+                day_reserved[candidate_date].append((s_start, s_end))
+                task_sessions.append((candidate_date, s_start, s_end, alloc))
+                remaining_duration -= alloc
 
-                day_scheduled_tasks[candidate_date].append({
-                    "task_id": task.id,
-                    "task": task.name,
-                    "difficulty": task.difficulty,
-                    "importance": task.importance,
-                    "duration": task.duration,
-                    "deadline": str(task.deadline) if task.deadline else None,
-                    "start_time": start_time,
-                    "end_time": end_time,
-                    "date": str(candidate_date),
-                    "type": "task",
-                    "energy_fit": item["energy_fit"] if is_today else None,
-                    "urgency": item["urgency"],
-                    "predicted_success": round(item["probability"], 2) if (is_today and is_model_trained) else None,
-                    "explanation": explanation,
-                    "reason": reason,
-                    "start_minute": slot,
-                    "end_minute": slot + task.duration,
-                    "is_manual": False,
-                })
-                placed = True
-                break
+        # Convert task_sessions to schedule entries
+        total_sessions = len(task_sessions)
+        for s_idx, (s_date, s_start, s_end, s_dur) in enumerate(task_sessions, 1):
+            session_task_name = (
+                task.name if total_sessions == 1 else f"{task.name} (Part {s_idx})"
+            )
+            start_time_str = state_module.minutes_to_time(s_start)
+            end_time_str = state_module.minutes_to_time(s_end)
+            is_today = (s_date == planning_start)
 
-        if not placed:
+            has_busy_avoided = any(
+                block.type == "busy" and block.date == s_date
+                for block in state_module.get_effective_time_blocks_for_date(s_date)
+            )
+
+            base_explanation = build_task_explanation(
+                task=task,
+                target_date=s_date,
+                start_time=start_time_str,
+                is_manual=False,
+                user_energy=user_energy,
+                effective_energy=effective_energy,
+                urgency=item["urgency"],
+                probability=item["probability"],
+                is_model_trained=is_model_trained,
+                is_today=is_today,
+                has_busy_avoided=has_busy_avoided,
+                readiness_info=today_readiness if is_today else None,
+                has_sleep_data=has_sleep_data if is_today else False,
+            )
+            explanation = (
+                f"Work session {s_idx} of {total_sessions} ({s_dur}m of {task.duration}m total). {base_explanation}"
+                if total_sessions > 1
+                else base_explanation
+            )
+
+            reason = state_module.build_reason_list(
+                task=task,
+                energy_level=user_energy if is_today else None,
+                urgency=item["urgency"],
+                probability=item["probability"] if (is_today and is_model_trained) else 0.5,
+                is_today=is_today,
+                is_manual=False,
+            )
+
+            day_scheduled_tasks[s_date].append({
+                "task_id": task.id,
+                "task": session_task_name,
+                "original_task_name": task.name,
+                "difficulty": task.difficulty,
+                "importance": task.importance,
+                "duration": s_dur,
+                "total_duration": task.duration,
+                "session_index": s_idx,
+                "session_count": total_sessions,
+                "deadline": str(task.deadline) if task.deadline else None,
+                "start_time": start_time_str,
+                "end_time": end_time_str,
+                "date": str(s_date),
+                "type": "task",
+                "energy_fit": item["energy_fit"] if is_today else None,
+                "urgency": item["urgency"],
+                "predicted_success": round(item["probability"], 2) if (is_today and is_model_trained) else None,
+                "explanation": explanation,
+                "reason": reason,
+                "start_minute": s_start,
+                "end_minute": s_end,
+                "is_manual": False,
+            })
+
+        # Handle unplaced task or unplaced remainder
+        if remaining_duration > 0:
             if task.deadline is not None and task.deadline < planning_start:
                 reason = f"Deadline {task.deadline} has already passed."
                 target_day_for_unplaced = planning_start
@@ -542,17 +634,36 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
                 reason = "No suitable time slot available within the strict seven-day planning horizon."
                 target_day_for_unplaced = planning_start
 
-            unplaced_entry = {
-                "task_id": task.id,
-                "task": task.name,
-                "difficulty": task.difficulty,
-                "importance": task.importance,
-                "duration": task.duration,
-                "deadline": str(task.deadline) if task.deadline else None,
-                "type": "unscheduled",
-                "reason": reason,
-                "explanation": reason,
-            }
+            if total_sessions == 0:
+                unplaced_entry = {
+                    "task_id": task.id,
+                    "task": task.name,
+                    "difficulty": task.difficulty,
+                    "importance": task.importance,
+                    "duration": task.duration,
+                    "total_duration": task.duration,
+                    "deadline": str(task.deadline) if task.deadline else None,
+                    "type": "unscheduled",
+                    "reason": reason,
+                    "explanation": reason,
+                }
+            else:
+                remainder_reason = f"Only {task.duration - remaining_duration} of {task.duration}m scheduled; {remaining_duration}m unscheduled due to limited capacity before deadline."
+                unplaced_entry = {
+                    "task_id": task.id,
+                    "task": f"{task.name} (Remainder)",
+                    "original_task_name": task.name,
+                    "difficulty": task.difficulty,
+                    "importance": task.importance,
+                    "duration": remaining_duration,
+                    "total_duration": task.duration,
+                    "scheduled_duration": task.duration - remaining_duration,
+                    "unscheduled_duration": remaining_duration,
+                    "deadline": str(task.deadline) if task.deadline else None,
+                    "type": "unscheduled",
+                    "reason": remainder_reason,
+                    "explanation": remainder_reason,
+                }
             unscheduled_tasks.append(unplaced_entry)
             unscheduled_by_date[target_day_for_unplaced].append(unplaced_entry)
 

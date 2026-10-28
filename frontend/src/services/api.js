@@ -57,6 +57,19 @@ const api = {
     if (!payload?.block) throw new Error(payload?.message || 'The time block was rejected.')
     return payload
   },
+  deleteTimeBlock: (block) => {
+    const query = new URLSearchParams({
+      date: block.date,
+      start_time: block.start_time,
+      end_time: block.end_time,
+    })
+    return request(`/time-blocks/block?${query}`, { method: 'DELETE' })
+  },
+  addWeeklyTimeBlocks: (payload) => request('/time-blocks/weekly', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  }),
+  deleteWeeklyTimeBlock: (ruleId) => request(`/time-blocks/weekly/${ruleId}`, { method: 'DELETE' }),
   getAvailability: () => request('/availability'),
   addAvailability: async (window) => {
     const payload = await request('/availability', {

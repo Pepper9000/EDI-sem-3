@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from models.schemas import Availability, DailyCheckIn, Feedback, Task, TimeBlock, WearableData
@@ -11,6 +11,7 @@ tasks: list[Task] = []
 current_energy = 3
 feedback_data: list[Feedback] = []
 time_blocks: list[TimeBlock] = []
+recurring_busy_rules: list[dict] = []
 availability_windows: list[Availability] = []
 wearable_data: WearableData | None = None
 next_task_id = 1
@@ -21,7 +22,7 @@ daily_checkins: dict[date, DailyCheckIn] = {}
 
 def init_state(db_path: Path | str | None = None) -> None:
     global active_db_path, tasks, current_energy, feedback_data, time_blocks
-    global availability_windows, wearable_data, next_task_id, end_of_day, manual_placements
+    global recurring_busy_rules, availability_windows, wearable_data, next_task_id, end_of_day, manual_placements
     global daily_checkins
 
     target_path = Path(db_path).resolve() if db_path else db.get_default_db_path()
@@ -32,6 +33,7 @@ def init_state(db_path: Path | str | None = None) -> None:
     manual_placements = data["manual_placements"]
     availability_windows = data["availability"]
     time_blocks = data["time_blocks"]
+    recurring_busy_rules = data.get("recurring_busy_rules", [])
     current_energy = data["settings"]["current_energy"]
     end_of_day = data["settings"]["end_of_day"]
     wearable_data = data["settings"]["wearable_data"]
@@ -182,6 +184,63 @@ def get_merged_availability_intervals(schedule_date: date) -> list[tuple[int, in
     return merged
 
 
+def get_effective_time_blocks(horizon_dates: list[date] | None = None) -> list[TimeBlock]:
+    if horizon_dates is None:
+        planning_start = date.today()
+        horizon_dates = [planning_start + timedelta(days=i) for i in range(7)]
+
+    result: list[TimeBlock] = list(time_blocks)
+    existing_keys = {
+        (str(b.date), b.start_time, b.end_time, b.type)
+        for b in result
+    }
+
+    for rule in recurring_busy_rules:
+        target_weekdays = set(rule.get("weekdays", []))
+        for d in horizon_dates:
+            if d.weekday() in target_weekdays:
+                key = (str(d), rule["start_time"], rule["end_time"], rule.get("type", "busy"))
+                if key not in existing_keys:
+                    existing_keys.add(key)
+                    result.append(
+                        TimeBlock(
+                            date=d,
+                            start_time=rule["start_time"],
+                            end_time=rule["end_time"],
+                            type=rule.get("type", "busy"),
+                            is_recurring=True,
+                            recurring_rule_id=rule.get("id"),
+                        )
+                    )
+    result.sort(key=lambda b: (b.date, b.start_time))
+    return result
+
+
+def get_effective_time_blocks_for_date(target_date: date) -> list[TimeBlock]:
+    blocks_for_date = [b for b in time_blocks if b.date == target_date]
+    existing_keys = {
+        (b.start_time, b.end_time, b.type)
+        for b in blocks_for_date
+    }
+    for rule in recurring_busy_rules:
+        if target_date.weekday() in set(rule.get("weekdays", [])):
+            key = (rule["start_time"], rule["end_time"], rule.get("type", "busy"))
+            if key not in existing_keys:
+                existing_keys.add(key)
+                blocks_for_date.append(
+                    TimeBlock(
+                        date=target_date,
+                        start_time=rule["start_time"],
+                        end_time=rule["end_time"],
+                        type=rule.get("type", "busy"),
+                        is_recurring=True,
+                        recurring_rule_id=rule.get("id"),
+                    )
+                )
+    blocks_for_date.sort(key=lambda b: b.start_time)
+    return blocks_for_date
+
+
 def get_free_intervals(schedule_date: date) -> list[tuple[int, int]]:
     merged_availability = get_merged_availability_intervals(schedule_date)
     if not merged_availability:
@@ -189,8 +248,8 @@ def get_free_intervals(schedule_date: date) -> list[tuple[int, int]]:
 
     raw_busy = [
         (time_to_minutes(block.start_time), time_to_minutes(block.end_time))
-        for block in time_blocks
-        if block.date == schedule_date and block.type == "busy"
+        for block in get_effective_time_blocks_for_date(schedule_date)
+        if block.type == "busy"
     ]
     merged_busy: list[tuple[int, int]] = []
     for start, end in sorted(raw_busy):

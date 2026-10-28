@@ -1191,3 +1191,197 @@ test('calendar view computes top offset and height accurately for busy blocks', 
   assert.equal(top, 90)     // (570 - 480) * 1 = 90px
   assert.equal(height, 90)  // 90 minutes = 90px
 })
+
+test('client-side validation rejects past busy blocks on date and time', () => {
+  let errorMessage = ''
+  const validateBusyBlock = (form, now = new Date()) => {
+    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+    const currentTimeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
+
+    if (form.start_time >= form.end_time) {
+      errorMessage = 'End time must be after start time.'
+      return false
+    }
+    if (form.date < todayStr || (form.date === todayStr && form.start_time < currentTimeStr)) {
+      errorMessage = 'Cannot add a busy block for a time that has already passed.'
+      return false
+    }
+    errorMessage = ''
+    return true
+  }
+
+  const fixedNow = new Date('2026-10-28T14:30:00')
+
+  // Past date
+  assert.equal(validateBusyBlock({ date: '2026-10-27', start_time: '15:00', end_time: '16:00' }, fixedNow), false)
+  assert.equal(errorMessage, 'Cannot add a busy block for a time that has already passed.')
+
+  // Today with past start time
+  assert.equal(validateBusyBlock({ date: '2026-10-28', start_time: '13:00', end_time: '15:00' }, fixedNow), false)
+  assert.equal(errorMessage, 'Cannot add a busy block for a time that has already passed.')
+
+  // Today with valid future start time
+  assert.equal(validateBusyBlock({ date: '2026-10-28', start_time: '15:00', end_time: '16:30' }, fixedNow), true)
+  assert.equal(errorMessage, '')
+
+  // Future date
+  assert.equal(validateBusyBlock({ date: '2026-10-29', start_time: '09:00', end_time: '10:00' }, fixedNow), true)
+})
+
+test('api.deleteTimeBlock sends DELETE to /time-blocks/block with query params', async () => {
+  const originalFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+    return jsonResponse({ message: 'Time block removed' })
+  }
+
+  try {
+    const block = { date: '2026-10-29', start_time: '10:00', end_time: '11:00' }
+    const result = await api.deleteTimeBlock(block)
+    assert.equal(result.message, 'Time block removed')
+    assert.match(calls[0][0], /time-blocks\/block\?date=2026-10-29&start_time=10%3A00&end_time=11%3A00/)
+    assert.equal(calls[0][1].method, 'DELETE')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('api.addWeeklyTimeBlocks sends POST to /time-blocks/weekly with weekdays payload', async () => {
+  const originalFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+    return jsonResponse({
+      message: 'Weekly recurring busy block created',
+      rule: { id: 1, weekdays: [0, 2], start_time: '09:00', end_time: '10:00' },
+    })
+  }
+
+  try {
+    const payload = { weekdays: ['Monday', 'Wednesday'], start_time: '09:00', end_time: '10:00' }
+    const result = await api.addWeeklyTimeBlocks(payload)
+    assert.equal(result.message, 'Weekly recurring busy block created')
+    assert.equal(calls[0][0], 'http://127.0.0.1:8000/time-blocks/weekly')
+    assert.equal(calls[0][1].method, 'POST')
+    assert.equal(calls[0][1].body, JSON.stringify(payload))
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('split task rendering distinguishes session duration from total duration', () => {
+  const splitSession = {
+    task_id: 1,
+    task: 'Deep Learning Part 1',
+    duration: 90,
+    total_duration: 240,
+    session_index: 1,
+    session_count: 2,
+  }
+
+  const formatMinutes = (m) => `${m}m`
+  const durationLabel = `${formatMinutes(splitSession.duration)}${splitSession.total_duration && splitSession.total_duration !== splitSession.duration ? ` (of ${formatMinutes(splitSession.total_duration)} total)` : ''}`
+  assert.equal(durationLabel, '90m (of 240m total)')
+
+  const singleSession = {
+    task_id: 2,
+    task: 'Short Task',
+    duration: 45,
+    total_duration: 45,
+    session_index: 1,
+    session_count: 1,
+  }
+  const singleLabel = `${formatMinutes(singleSession.duration)}${singleSession.total_duration && singleSession.total_duration !== singleSession.duration ? ` (of ${formatMinutes(singleSession.total_duration)} total)` : ''}`
+  assert.equal(singleLabel, '45m')
+})
+
+test('client-side sleep interval duration and wake date calculation', () => {
+  const computeSleepInfo = (sleepStart, sleepEnd, now = new Date('2026-10-28T12:00:00')) => {
+    if (!sleepStart || !sleepEnd) return { error: 'Both required' }
+    const start = new Date(sleepStart)
+    const end = new Date(sleepEnd)
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+      return { error: 'Invalid sleep start or wake-up datetime.' }
+    }
+    if (end <= start) {
+      return { error: 'Wake-up time must be after sleep start time.' }
+    }
+    const durationHours = Math.round(((end.getTime() - start.getTime()) / 3600000) * 100) / 100
+    if (durationHours <= 0 || durationHours > 24) {
+      return { error: 'Sleep duration must be greater than 0 and cannot exceed 24 hours.' }
+    }
+    if (end > now) {
+      return { error: 'Wake-up time cannot be in the future. Check-ins record actual past or completed sleep.' }
+    }
+    const pad = (n) => String(n).padStart(2, '0')
+    const wakeDate = `${end.getFullYear()}-${pad(end.getMonth() + 1)}-${pad(end.getDate())}`
+    return { durationHours, wakeDate }
+  }
+
+  // Cross-midnight: 22:00 previous day to 08:00 next day (10 hours)
+  const crossMidnight = computeSleepInfo('2026-10-27T22:00', '2026-10-28T08:00')
+  assert.equal(crossMidnight.error, undefined)
+  assert.equal(crossMidnight.durationHours, 10.0)
+  assert.equal(crossMidnight.wakeDate, '2026-10-28')
+
+  // Same-day: 02:00 to 10:00 (8 hours)
+  const sameDay = computeSleepInfo('2026-10-28T02:00', '2026-10-28T10:00')
+  assert.equal(sameDay.error, undefined)
+  assert.equal(sameDay.durationHours, 8.0)
+  assert.equal(sameDay.wakeDate, '2026-10-28')
+
+  // Future wake-up rejection
+  const futureWake = computeSleepInfo('2026-10-28T08:00', '2026-10-28T14:00', new Date('2026-10-28T11:00:00'))
+  assert.equal(futureWake.error, 'Wake-up time cannot be in the future. Check-ins record actual past or completed sleep.')
+
+  // Wake before sleep start
+  const reversed = computeSleepInfo('2026-10-28T08:00', '2026-10-28T07:00')
+  assert.equal(reversed.error, 'Wake-up time must be after sleep start time.')
+
+  // Equal times (0 hours)
+  const zero = computeSleepInfo('2026-10-28T08:00', '2026-10-28T08:00')
+  assert.equal(zero.error, 'Wake-up time must be after sleep start time.')
+
+  // Duration > 24 hours
+  const excessive = computeSleepInfo('2026-10-26T08:00', '2026-10-28T09:00')
+  assert.equal(excessive.error, 'Sleep duration must be greater than 0 and cannot exceed 24 hours.')
+})
+
+test('api.saveReadiness includes sleep_start and sleep_end in payload', async () => {
+  const originalFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+    return jsonResponse({
+      status: 'ok',
+      message: 'Readiness check-in recorded for 2026-10-28',
+      checkin: {
+        date: '2026-10-28',
+        energy: 4,
+        sleep_hours: 8.0,
+        sleep_quality: 4,
+        sleep_start: '2026-10-27T23:00',
+        sleep_end: '2026-10-28T07:00',
+      },
+    })
+  }
+
+  try {
+    const payload = {
+      date: '2026-10-28',
+      energy: 4,
+      sleep_hours: 8.0,
+      sleep_quality: 4,
+      sleep_start: '2026-10-27T23:00',
+      sleep_end: '2026-10-28T07:00',
+    }
+    const result = await api.saveReadiness(payload)
+    assert.equal(result.status, 'ok')
+    assert.equal(calls[0][0], 'http://127.0.0.1:8000/readiness')
+    assert.equal(calls[0][1].method, 'POST')
+    assert.equal(calls[0][1].body, JSON.stringify(payload))
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})

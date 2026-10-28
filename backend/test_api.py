@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 import sqlite3
 import pytest
@@ -210,7 +210,7 @@ def test_rich_feedback_is_stored_and_legacy_fields_remain_available():
     assert client.get("/feedback").json()[1]["rating"] == 4
 
 
-def test_three_hour_task_scheduled_tomorrow_when_today_is_one_hour():
+def test_three_hour_task_scheduled_across_today_and_tomorrow():
     today = date.today()
     tomorrow = today + timedelta(days=1)
 
@@ -240,23 +240,32 @@ def test_three_hour_task_scheduled_tomorrow_when_today_is_one_hour():
     assert response.status_code == 200
     payload = response.json()
 
-    # Today's plan has no scheduled task
+    # Today's plan has Part 1 (60 mins)
     today_tasks = [item for item in payload["schedule"] if item.get("type") == "task"]
-    assert len(today_tasks) == 0
+    assert len(today_tasks) == 1
+    assert today_tasks[0]["task"] == "3-Hour Deep Project (Part 1)"
+    assert today_tasks[0]["duration"] == 60
+    assert today_tasks[0]["start_time"] == "09:00"
+    assert today_tasks[0]["end_time"] == "10:00"
 
-    # Tomorrow's plan has the task scheduled
+    # Tomorrow's plan has Part 2 (120 mins)
     tomorrow_response = client.get(f"/schedule?date={tomorrow.isoformat()}")
     assert tomorrow_response.status_code == 200
     tomorrow_payload = tomorrow_response.json()
     tomorrow_tasks = [item for item in tomorrow_payload["schedule"] if item.get("type") == "task"]
     assert len(tomorrow_tasks) == 1
-    assert tomorrow_tasks[0]["task"] == "3-Hour Deep Project"
+    assert tomorrow_tasks[0]["task"] == "3-Hour Deep Project (Part 2)"
+    assert tomorrow_tasks[0]["duration"] == 120
     assert tomorrow_tasks[0]["start_time"] == "12:00"
-    assert tomorrow_tasks[0]["end_time"] == "15:00"
+    assert tomorrow_tasks[0]["end_time"] == "14:00"
 
-    # Days array in payload has the task on day 1 (tomorrow)
+    # Total duration scheduled equals 180 mins
+    assert today_tasks[0]["duration"] + tomorrow_tasks[0]["duration"] == 180
+
+    # Days array in payload has the task on day 0 (today) and day 1 (tomorrow)
     days = payload["days"]
     assert len(days) == 7
+    assert len([t for t in days[0]["schedule"] if t.get("type") == "task"]) == 1
     assert len([t for t in days[1]["schedule"] if t.get("type") == "task"]) == 1
 
 
@@ -2090,6 +2099,173 @@ def test_readiness_partial_and_missing_inputs():
     assert "energy level of 3/5" in tasks_sched[0]["explanation"]
 
 
+def test_readiness_sleep_interval_cross_midnight():
+    payload = {
+        "energy": 4,
+        "sleep_quality": 4,
+        "sleep_start": "2024-03-14T22:00",
+        "sleep_end": "2024-03-15T08:00",
+    }
+    res = client.post("/readiness", json=payload)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "ok"
+    assert data["checkin"]["date"] == "2024-03-15"
+    assert data["checkin"]["sleep_hours"] == 10.0
+    assert data["checkin"]["sleep_start"] == "2024-03-14T22:00"
+    assert data["checkin"]["sleep_end"] == "2024-03-15T08:00"
+    assert data["readiness"]["score"] is not None
+
+    get_res = client.get("/readiness?date=2024-03-15")
+    assert get_res.status_code == 200
+    get_data = get_res.json()
+    assert get_data["has_checkin"] is True
+    assert get_data["checkin"]["sleep_hours"] == 10.0
+    assert get_data["checkin"]["sleep_start"] == "2024-03-14T22:00"
+    assert get_data["checkin"]["sleep_end"] == "2024-03-15T08:00"
+
+
+def test_readiness_sleep_interval_same_day():
+    payload = {
+        "energy": 3,
+        "sleep_quality": 3,
+        "sleep_start": "2024-03-15T02:00",
+        "sleep_end": "2024-03-15T10:00",
+    }
+    res = client.post("/readiness", json=payload)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "ok"
+    assert data["checkin"]["date"] == "2024-03-15"
+    assert data["checkin"]["sleep_hours"] == 8.0
+    assert data["checkin"]["sleep_start"] == "2024-03-15T02:00"
+    assert data["checkin"]["sleep_end"] == "2024-03-15T10:00"
+
+
+def test_readiness_sleep_interval_validation():
+    # Wake before sleep start
+    res = client.post("/readiness", json={
+        "energy": 3,
+        "sleep_start": "2024-03-15T08:00",
+        "sleep_end": "2024-03-15T07:00",
+    })
+    assert res.status_code == 400
+    assert "Wake-up time must be after sleep start time" in res.json()["detail"]
+
+    # Wake equals sleep start (duration 0)
+    res = client.post("/readiness", json={
+        "energy": 3,
+        "sleep_start": "2024-03-15T08:00",
+        "sleep_end": "2024-03-15T08:00",
+    })
+    assert res.status_code == 400
+    assert "Wake-up time must be after sleep start time" in res.json()["detail"]
+
+    # Duration > 24 hours
+    res = client.post("/readiness", json={
+        "energy": 3,
+        "sleep_start": "2024-03-13T08:00",
+        "sleep_end": "2024-03-15T09:00",
+    })
+    assert res.status_code == 400
+    assert "cannot exceed 24 hours" in res.json()["detail"]
+
+    # Future wake-up timestamp rejection (within 24h duration, but wake-up is in the future)
+    future_start = (datetime.now() + timedelta(days=2, hours=-8)).strftime("%Y-%m-%dT%H:%M")
+    future_wake = (datetime.now() + timedelta(days=2)).strftime("%Y-%m-%dT%H:%M")
+    res = client.post("/readiness", json={
+        "energy": 3,
+        "sleep_start": future_start,
+        "sleep_end": future_wake,
+    })
+    assert res.status_code == 400
+    assert "Wake-up time cannot be in the future" in res.json()["detail"]
+
+    # Only sleep_start provided
+    res = client.post("/readiness", json={
+        "energy": 3,
+        "sleep_start": "2024-03-14T23:00",
+    })
+    assert res.status_code == 400
+    assert "Both sleep_start and sleep_end must be provided together" in res.json()["detail"]
+
+    # Only sleep_end provided
+    res = client.post("/readiness", json={
+        "energy": 3,
+        "sleep_end": "2024-03-15T07:00",
+    })
+    assert res.status_code == 400
+    assert "Both sleep_start and sleep_end must be provided together" in res.json()["detail"]
+
+    # Malformed ISO datetime
+    res = client.post("/readiness", json={
+        "energy": 3,
+        "sleep_start": "not-a-datetime",
+        "sleep_end": "2024-03-15T07:00",
+    })
+    assert res.status_code == 400
+    assert "Invalid sleep datetime format" in res.json()["detail"]
+
+
+def test_readiness_sleep_interval_ended_earlier_today():
+    now = datetime.now()
+    # Interval ending earlier today (e.g. 8 hours ago to 1 hour ago)
+    past_start = (now - timedelta(hours=8)).strftime("%Y-%m-%dT%H:%M")
+    past_end = (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
+    res = client.post("/readiness", json={
+        "energy": 4,
+        "sleep_quality": 4,
+        "sleep_start": past_start,
+        "sleep_end": past_end,
+    })
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "ok"
+    assert data["checkin"]["sleep_hours"] == 7.0
+    assert data["checkin"]["date"] == (now - timedelta(hours=1)).date().isoformat()
+
+
+def test_readiness_sleep_interval_persistence_across_sqlite_reload():
+    from services import db, state
+
+    payload = {
+        "energy": 5,
+        "sleep_quality": 5,
+        "sleep_start": "2024-03-14T23:15",
+        "sleep_end": "2024-03-15T07:45",
+    }
+    res = client.post("/readiness", json=payload)
+    assert res.status_code == 200
+
+    # Reload directly from SQLite
+    loaded = db.load_all(db_path=state.active_db_path)
+    target_d = date(2024, 3, 15)
+    assert target_d in loaded["daily_checkins"]
+    checkin_reloaded = loaded["daily_checkins"][target_d]
+    assert checkin_reloaded.energy == 5
+    assert checkin_reloaded.sleep_hours == 8.5
+    assert checkin_reloaded.sleep_quality == 5
+    assert checkin_reloaded.sleep_start == "2024-03-14T23:15"
+    assert checkin_reloaded.sleep_end == "2024-03-15T07:45"
+
+
+def test_readiness_legacy_checkin_compatibility():
+    target_d = date(2026, 10, 29)
+    res = client.post("/readiness", json={
+        "date": target_d.isoformat(),
+        "energy": 4,
+        "sleep_hours": 7.5,
+        "sleep_quality": 4,
+    })
+    assert res.status_code == 200
+    data = res.json()
+    assert data["checkin"]["date"] == target_d.isoformat()
+    assert data["checkin"]["sleep_hours"] == 7.5
+    assert data["checkin"]["sleep_start"] is None
+    assert data["checkin"]["sleep_end"] is None
+    assert data["readiness"]["score"] is not None
+
+
 def test_readiness_aware_scheduling_high_vs_low():
     today = date.today()
 
@@ -3118,9 +3294,9 @@ def test_task_editing_compatibility_with_completion_status():
 
 def test_time_block_creation_and_retrieval():
     client.delete("/time-blocks")
-    today_str = date.today().isoformat()
+    target_date = (date.today() + timedelta(days=1)).isoformat()
     res = client.post("/time-blocks", json={
-        "date": today_str,
+        "date": target_date,
         "start_time": "14:00",
         "end_time": "15:30",
         "type": "busy"
@@ -3132,7 +3308,7 @@ def test_time_block_creation_and_retrieval():
     assert res_get.status_code == 200
     blocks = res_get.json()
     assert len(blocks) == 1
-    assert blocks[0]["date"] == today_str
+    assert blocks[0]["date"] == target_date
     assert blocks[0]["start_time"] == "14:00"
     assert blocks[0]["end_time"] == "15:30"
     assert blocks[0]["type"] == "busy"
@@ -3146,9 +3322,9 @@ def test_time_block_creation_and_retrieval():
 
 def test_time_block_deduplication_and_idempotency():
     client.delete("/time-blocks")
-    today_str = date.today().isoformat()
+    target_date = (date.today() + timedelta(days=1)).isoformat()
     payload = {
-        "date": today_str,
+        "date": target_date,
         "start_time": "10:00",
         "end_time": "11:00",
         "type": "busy"
@@ -3162,7 +3338,8 @@ def test_time_block_deduplication_and_idempotency():
 
     res_get = client.get("/time-blocks")
     assert len(res_get.json()) == 1
-    assert len([b for b in state_module.time_blocks if b.date == date.today() and b.start_time == "10:00"]) == 1
+    target_d_obj = date.today() + timedelta(days=1)
+    assert len([b for b in state_module.time_blocks if b.date == target_d_obj and b.start_time == "10:00"]) == 1
 
 
 def test_time_block_validation_rejected_if_end_before_start():
@@ -3182,16 +3359,16 @@ def test_scheduler_strictly_avoids_busy_block():
     client.delete("/availability")
     client.delete("/time-blocks")
 
-    today_str = date.today().isoformat()
+    target_date = (date.today() + timedelta(days=1)).isoformat()
     # Availability: 09:00 to 12:00
     client.post("/availability", json={
-        "date": today_str,
+        "date": target_date,
         "start_time": "09:00",
         "end_time": "12:00"
     })
     # Busy block: 10:00 to 11:00
     client.post("/time-blocks", json={
-        "date": today_str,
+        "date": target_date,
         "start_time": "10:00",
         "end_time": "11:00",
         "type": "busy"
@@ -3202,7 +3379,7 @@ def test_scheduler_strictly_avoids_busy_block():
         "difficulty": 3,
         "duration": 45,
         "importance": 5,
-        "deadline": today_str
+        "deadline": target_date
     })
     # Task 2: 45 min
     client.post("/tasks", json={
@@ -3210,10 +3387,10 @@ def test_scheduler_strictly_avoids_busy_block():
         "difficulty": 3,
         "duration": 45,
         "importance": 4,
-        "deadline": today_str
+        "deadline": target_date
     })
 
-    res = client.get("/schedule")
+    res = client.get(f"/schedule?date={target_date}")
     assert res.status_code == 200
     sched = [item for item in res.json()["schedule"] if item.get("type") == "task"]
     assert len(sched) == 2
@@ -3230,14 +3407,14 @@ def test_manual_reschedule_conflicting_with_busy_block_is_rejected():
     client.delete("/availability")
     client.delete("/time-blocks")
 
-    today_str = date.today().isoformat()
+    target_date = (date.today() + timedelta(days=1)).isoformat()
     client.post("/availability", json={
-        "date": today_str,
+        "date": target_date,
         "start_time": "09:00",
         "end_time": "17:00"
     })
     client.post("/time-blocks", json={
-        "date": today_str,
+        "date": target_date,
         "start_time": "13:00",
         "end_time": "14:00",
         "type": "busy"
@@ -3247,13 +3424,13 @@ def test_manual_reschedule_conflicting_with_busy_block_is_rejected():
         "difficulty": 3,
         "duration": 60,
         "importance": 4,
-        "deadline": today_str
+        "deadline": target_date
     })
     task_id = create_res.json()["task"]["id"]
 
     # Try to manually place task overlapping the busy block (13:15 to 14:15)
     res = client.post(f"/tasks/{task_id}/reschedule", json={
-        "date": today_str,
+        "date": target_date,
         "start_time": "13:15"
     })
     assert res.status_code == 400
@@ -3549,3 +3726,451 @@ def test_scheduler_fallback_continues_to_work_with_scaled_pipeline():
     assert sched2[0]["task"] == "Pipeline Task"
     assert isinstance(sched2[0]["predicted_success"], float)
     assert 0.0 <= sched2[0]["predicted_success"] <= 1.0
+
+
+# ==============================================================================
+# User-Journey Fixes: Scheduling and Busy Blocks Tests
+# ==============================================================================
+
+def test_past_busy_block_rejected_and_valid_future_accepted():
+    client.delete("/time-blocks")
+    yesterday_str = (date.today() - timedelta(days=1)).isoformat()
+    tomorrow_str = (date.today() + timedelta(days=1)).isoformat()
+
+    # 1. Past date rejection
+    res_past_date = client.post("/time-blocks", json={
+        "date": yesterday_str,
+        "start_time": "10:00",
+        "end_time": "11:00",
+        "type": "busy"
+    })
+    assert res_past_date.status_code == 200
+    assert "already passed" in res_past_date.json()["message"]
+    assert "block" not in res_past_date.json()
+
+    # 2. Past time on today rejection
+    today_str = date.today().isoformat()
+    past_time_start = "00:00"
+    past_time_end = "01:00"
+    if datetime.now().strftime("%H:%M") > "00:00":
+        res_past_time = client.post("/time-blocks", json={
+            "date": today_str,
+            "start_time": past_time_start,
+            "end_time": past_time_end,
+            "type": "busy"
+        })
+        assert res_past_time.status_code == 200
+        assert "already passed" in res_past_time.json()["message"]
+
+    # 3. Invalid time range (end before start)
+    res_invalid_range = client.post("/time-blocks", json={
+        "date": tomorrow_str,
+        "start_time": "14:00",
+        "end_time": "12:00",
+        "type": "busy"
+    })
+    assert res_invalid_range.status_code == 200
+    assert "End time must be after start time" in res_invalid_range.json()["message"]
+
+    # 4. Valid future block accepted
+    res_future = client.post("/time-blocks", json={
+        "date": tomorrow_str,
+        "start_time": "10:00",
+        "end_time": "11:30",
+        "type": "busy"
+    })
+    assert res_future.status_code == 200
+    assert "Time block added successfully" in res_future.json()["message"]
+    assert res_future.json()["block"]["start_time"] == "10:00"
+
+
+def test_recurring_busy_block_creation_past_time_allowed_and_expansion():
+    client.delete("/time-blocks")
+    today = date.today()
+    today_weekday = today.weekday()
+
+    # Weekly recurring block with today's weekday at 00:00-01:00 (which is past today)
+    # Must be accepted because future occurrences are valid
+    res_recurring = client.post("/time-blocks/weekly", json={
+        "weekdays": [today_weekday],
+        "start_time": "00:00",
+        "end_time": "01:00"
+    })
+    assert res_recurring.status_code == 200
+    assert "Weekly recurring busy block created" in res_recurring.json()["message"]
+    rule_id = res_recurring.json()["rule"]["id"]
+
+    # Effective time blocks should include today's expanded instance
+    res_blocks = client.get("/time-blocks")
+    assert res_blocks.status_code == 200
+    blocks = res_blocks.json()
+    assert any(b["start_time"] == "00:00" and b["end_time"] == "01:00" and b.get("is_recurring") for b in blocks)
+
+    # Deleting the recurring rule removes it from effective blocks
+    res_del = client.delete(f"/time-blocks/weekly/{rule_id}")
+    assert res_del.status_code == 200
+    res_blocks_after = client.get("/time-blocks")
+    assert not any(b.get("recurring_rule_id") == rule_id for b in res_blocks_after.json())
+
+
+def test_individual_time_block_deletion():
+    client.delete("/time-blocks")
+    d1 = (date.today() + timedelta(days=1)).isoformat()
+    d2 = (date.today() + timedelta(days=2)).isoformat()
+
+    client.post("/time-blocks", json={"date": d1, "start_time": "10:00", "end_time": "11:00", "type": "busy"})
+    client.post("/time-blocks", json={"date": d2, "start_time": "14:00", "end_time": "15:00", "type": "busy"})
+
+    # Check both exist
+    res = client.get("/time-blocks")
+    assert len(res.json()) == 2
+
+    # Delete block 1 specifically
+    del_res = client.delete(f"/time-blocks/block?date={d1}&start_time=10:00&end_time=11:00")
+    assert del_res.status_code == 200
+
+    # Block 2 remains
+    res_after = client.get("/time-blocks")
+    assert len(res_after.json()) == 1
+    assert res_after.json()[0]["date"] == d2
+
+
+def test_soft_weekday_preference_over_weekend():
+    client.delete("/tasks")
+    client.delete("/availability")
+    client.delete("/time-blocks")
+
+    planning_start = date.today()
+    horizon_dates = [planning_start + timedelta(days=i) for i in range(7)]
+
+    # Find first available weekday and first available weekend day in horizon
+    weekday_candidate = next((d for d in horizon_dates if d.weekday() < 5), None)
+    weekend_candidate = next((d for d in horizon_dates if d.weekday() >= 5), None)
+
+    assert weekday_candidate is not None
+    assert weekend_candidate is not None
+
+    # Add equal availability to both days: 09:00 to 12:00
+    client.post("/availability", json={
+        "date": weekday_candidate.isoformat(),
+        "start_time": "09:00",
+        "end_time": "12:00"
+    })
+    client.post("/availability", json={
+        "date": weekend_candidate.isoformat(),
+        "start_time": "09:00",
+        "end_time": "12:00"
+    })
+
+    # Task with deadline at the end of the horizon: 90 mins
+    client.post("/tasks", json={
+        "name": "Weekday Preferred Task",
+        "difficulty": 3,
+        "duration": 90,
+        "importance": 4,
+        "deadline": horizon_dates[-1].isoformat()
+    })
+
+    sched_res = client.get("/schedule")
+    assert sched_res.status_code == 200
+    days = sched_res.json()["days"]
+
+    # Weekday should have the task scheduled
+    weekday_day = next(d for d in days if d["date"] == weekday_candidate.isoformat())
+    weekend_day = next(d for d in days if d["date"] == weekend_candidate.isoformat())
+
+    weekday_tasks = [t for t in weekday_day["schedule"] if t.get("type") == "task"]
+    weekend_tasks = [t for t in weekend_day["schedule"] if t.get("type") == "task"]
+
+    assert len(weekday_tasks) == 1
+    assert weekday_tasks[0]["task"] == "Weekday Preferred Task"
+    assert len(weekend_tasks) == 0
+
+
+def test_weekend_used_when_deadline_requires_it():
+    client.delete("/tasks")
+    client.delete("/availability")
+    client.delete("/time-blocks")
+
+    planning_start = date.today()
+    horizon_dates = [planning_start + timedelta(days=i) for i in range(7)]
+
+    # Find the first weekend day
+    weekend_candidate = next((d for d in horizon_dates if d.weekday() >= 5), None)
+    assert weekend_candidate is not None
+
+    # Availability only on the weekend candidate
+    client.post("/availability", json={
+        "date": weekend_candidate.isoformat(),
+        "start_time": "09:00",
+        "end_time": "12:00"
+    })
+
+    # Task with deadline on that weekend candidate
+    client.post("/tasks", json={
+        "name": "Weekend Due Task",
+        "difficulty": 3,
+        "duration": 90,
+        "importance": 4,
+        "deadline": weekend_candidate.isoformat()
+    })
+
+    sched_res = client.get(f"/schedule?date={weekend_candidate.isoformat()}")
+    assert sched_res.status_code == 200
+    weekend_tasks = [t for t in sched_res.json()["schedule"] if t.get("type") == "task"]
+    assert len(weekend_tasks) == 1
+    assert weekend_tasks[0]["task"] == "Weekend Due Task"
+
+
+def test_long_task_split_across_two_days():
+    client.delete("/tasks")
+    client.delete("/availability")
+    client.delete("/time-blocks")
+
+    planning_start = date.today()
+    d1 = planning_start + timedelta(days=1)
+    d2 = planning_start + timedelta(days=2)
+
+    # Day 1 has 90 mins (09:00 - 10:30)
+    client.post("/availability", json={
+        "date": d1.isoformat(),
+        "start_time": "09:00",
+        "end_time": "10:30"
+    })
+    # Day 2 has 180 mins (09:00 - 12:00)
+    client.post("/availability", json={
+        "date": d2.isoformat(),
+        "start_time": "09:00",
+        "end_time": "12:00"
+    })
+
+    # 4-hour task (240 mins) - does not fit into Day 1 or Day 2 individually
+    client.post("/tasks", json={
+        "name": "Quarterly Strategy Doc",
+        "difficulty": 4,
+        "duration": 240,
+        "importance": 5,
+        "deadline": d2.isoformat()
+    })
+
+    res = client.get("/schedule")
+    assert res.status_code == 200
+    days = res.json()["days"]
+
+    day1_sched = next(d for d in days if d["date"] == d1.isoformat())["schedule"]
+    day2_sched = next(d for d in days if d["date"] == d2.isoformat())["schedule"]
+
+    d1_tasks = [t for t in day1_sched if t.get("type") == "task"]
+    d2_tasks = [t for t in day2_sched if t.get("type") == "task"]
+
+    assert len(d1_tasks) == 1
+    assert len(d2_tasks) == 1
+
+    # Part 1: 90 mins on Day 1
+    assert d1_tasks[0]["task"] == "Quarterly Strategy Doc (Part 1)"
+    assert d1_tasks[0]["duration"] == 90
+    assert d1_tasks[0]["total_duration"] == 240
+    assert d1_tasks[0]["session_index"] == 1
+    assert d1_tasks[0]["session_count"] == 2
+
+    # Part 2: 150 mins on Day 2
+    assert d2_tasks[0]["task"] == "Quarterly Strategy Doc (Part 2)"
+    assert d2_tasks[0]["duration"] == 150
+    assert d2_tasks[0]["total_duration"] == 240
+    assert d2_tasks[0]["session_index"] == 2
+    assert d2_tasks[0]["session_count"] == 2
+
+    # Total duration = 240m
+    assert d1_tasks[0]["duration"] + d2_tasks[0]["duration"] == 240
+
+
+def test_long_task_split_exact_90_today_and_150_tomorrow():
+    client.delete("/tasks")
+    client.delete("/availability")
+    client.delete("/time-blocks")
+
+    today = date.today()
+    tomorrow = today + timedelta(days=1)
+
+    # Today: 90 minutes of feasible capacity (09:00 to 10:30)
+    client.post("/availability", json={
+        "date": today.isoformat(),
+        "start_time": "09:00",
+        "end_time": "10:30"
+    })
+    # Tomorrow: one contiguous 240-minute window (09:00 to 13:00)
+    client.post("/availability", json={
+        "date": tomorrow.isoformat(),
+        "start_time": "09:00",
+        "end_time": "13:00"
+    })
+
+    # Task duration: 240 minutes
+    res_task = client.post("/tasks", json={
+        "name": "Full Stack Architecture Review",
+        "difficulty": 4,
+        "duration": 240,
+        "importance": 5,
+        "deadline": tomorrow.isoformat()
+    })
+    task_id = res_task.json()["task"]["id"]
+
+    res = client.get("/schedule")
+    assert res.status_code == 200
+    days = res.json()["days"]
+
+    today_sched = next(d for d in days if d["date"] == today.isoformat())["schedule"]
+    tomorrow_sched = next(d for d in days if d["date"] == tomorrow.isoformat())["schedule"]
+
+    today_tasks = [t for t in today_sched if t.get("type") == "task"]
+    tomorrow_tasks = [t for t in tomorrow_sched if t.get("type") == "task"]
+
+    # Must schedule 90 minutes today and 150 minutes tomorrow, NOT all 240 minutes tomorrow
+    assert len(today_tasks) == 1
+    assert len(tomorrow_tasks) == 1
+
+    # Both sessions tied to same logical task ID
+    assert today_tasks[0]["task_id"] == task_id
+    assert tomorrow_tasks[0]["task_id"] == task_id
+
+    # Today: 90 mins (Part 1)
+    assert today_tasks[0]["task"] == "Full Stack Architecture Review (Part 1)"
+    assert today_tasks[0]["duration"] == 90
+    assert today_tasks[0]["total_duration"] == 240
+    assert today_tasks[0]["session_index"] == 1
+    assert today_tasks[0]["session_count"] == 2
+    assert today_tasks[0]["start_time"] == "09:00"
+    assert today_tasks[0]["end_time"] == "10:30"
+
+    # Tomorrow: 150 mins (Part 2)
+    assert tomorrow_tasks[0]["task"] == "Full Stack Architecture Review (Part 2)"
+    assert tomorrow_tasks[0]["duration"] == 150
+    assert tomorrow_tasks[0]["total_duration"] == 240
+    assert tomorrow_tasks[0]["session_index"] == 2
+    assert tomorrow_tasks[0]["session_count"] == 2
+    assert tomorrow_tasks[0]["start_time"] == "09:00"
+    assert tomorrow_tasks[0]["end_time"] == "11:30"
+
+    # Assertions that aggregate scheduled minutes equal the original task duration
+    aggregate_scheduled_minutes = sum(t["duration"] for t in today_tasks + tomorrow_tasks)
+    assert aggregate_scheduled_minutes == 240
+    assert len(res.json()["unscheduled_tasks"]) == 0
+
+
+def test_long_task_split_across_multiple_windows_on_same_day():
+    client.delete("/tasks")
+    client.delete("/availability")
+    client.delete("/time-blocks")
+
+    target_date = date.today() + timedelta(days=1)
+    target_str = target_date.isoformat()
+
+    # Window A: 09:00 to 10:30 (90 min)
+    client.post("/availability", json={
+        "date": target_str,
+        "start_time": "09:00",
+        "end_time": "10:30"
+    })
+    # Window B: 13:00 to 14:30 (90 min)
+    client.post("/availability", json={
+        "date": target_str,
+        "start_time": "13:00",
+        "end_time": "14:30"
+    })
+
+    # Task needing 150 minutes - neither window can hold it alone
+    client.post("/tasks", json={
+        "name": "Full Stack Migration",
+        "difficulty": 4,
+        "duration": 150,
+        "importance": 5,
+        "deadline": target_str
+    })
+
+    res = client.get(f"/schedule?date={target_str}")
+    assert res.status_code == 200
+    tasks_on_day = [t for t in res.json()["schedule"] if t.get("type") == "task"]
+
+    assert len(tasks_on_day) == 2
+    assert tasks_on_day[0]["task"] == "Full Stack Migration (Part 1)"
+    assert tasks_on_day[0]["duration"] == 90
+    assert tasks_on_day[0]["start_time"] == "09:00"
+    assert tasks_on_day[0]["end_time"] == "10:30"
+
+    assert tasks_on_day[1]["task"] == "Full Stack Migration (Part 2)"
+    assert tasks_on_day[1]["duration"] == 60
+    assert tasks_on_day[1]["start_time"] == "13:00"
+    assert tasks_on_day[1]["end_time"] == "14:00"
+
+    assert tasks_on_day[0]["duration"] + tasks_on_day[1]["duration"] == 150
+
+
+def test_long_task_insufficient_total_capacity_reports_remainder():
+    client.delete("/tasks")
+    client.delete("/availability")
+    client.delete("/time-blocks")
+
+    d1 = (date.today() + timedelta(days=1)).isoformat()
+    d2 = (date.today() + timedelta(days=2)).isoformat()
+
+    # 90m on d1, 90m on d2 = 180m total capacity
+    client.post("/availability", json={"date": d1, "start_time": "09:00", "end_time": "10:30"})
+    client.post("/availability", json={"date": d2, "start_time": "09:00", "end_time": "10:30"})
+
+    # Task requiring 300 minutes
+    client.post("/tasks", json={
+        "name": "Massive Overhaul",
+        "difficulty": 5,
+        "duration": 300,
+        "importance": 5,
+        "deadline": d2
+    })
+
+    res = client.get("/schedule")
+    assert res.status_code == 200
+    payload = res.json()
+
+    # Unscheduled remainder of 120m reported accurately
+    unscheduled = payload["unscheduled_tasks"]
+    assert len(unscheduled) == 1
+    assert "Massive Overhaul" in unscheduled[0]["task"]
+    assert unscheduled[0]["duration"] == 120
+    assert unscheduled[0]["total_duration"] == 300
+    assert "Only 180 of 300m scheduled" in unscheduled[0]["reason"]
+
+
+def test_manual_placement_is_never_split():
+    client.delete("/tasks")
+    client.delete("/availability")
+    client.delete("/time-blocks")
+
+    target_date = (date.today() + timedelta(days=1)).isoformat()
+    client.post("/availability", json={
+        "date": target_date,
+        "start_time": "09:00",
+        "end_time": "17:00"
+    })
+    res_task = client.post("/tasks", json={
+        "name": "Fixed Pinned Task",
+        "difficulty": 3,
+        "duration": 120,
+        "importance": 4,
+    })
+    task_id = res_task.json()["task"]["id"]
+
+    # Manually pin the task
+    pin_res = client.post(f"/tasks/{task_id}/reschedule", json={
+        "date": target_date,
+        "start_time": "10:00"
+    })
+    assert pin_res.status_code == 200
+
+    # Schedule should keep it as a single indivisible manual task
+    sched_res = client.get(f"/schedule?date={target_date}")
+    assert sched_res.status_code == 200
+    tasks = [t for t in sched_res.json()["schedule"] if t.get("type") == "task"]
+    assert len(tasks) == 1
+    assert tasks[0]["task"] == "Fixed Pinned Task"
+    assert tasks[0]["is_manual"] is True
+    assert tasks[0]["duration"] == 120
+    assert tasks[0]["session_count"] == 1

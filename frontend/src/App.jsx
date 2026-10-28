@@ -26,6 +26,28 @@ const WEEKDAYS = [
   { key: 'Saturday', short: 'Sat' },
   { key: 'Sunday', short: 'Sun' },
 ]
+
+const getDefaultSleepInterval = (dateStr) => {
+  try {
+    const [y, m, d] = (dateStr || '').split('-').map(Number)
+    if (!y || !m || !d) return { sleep_start: '', sleep_end: '' }
+    const now = new Date()
+    let wake = new Date(y, m - 1, d, 7, 0, 0)
+    if (wake > now) {
+      wake = new Date(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours(), now.getMinutes(), 0)
+    }
+    const sleep = new Date(wake.getTime() - 8 * 3600 * 1000)
+    const pad = (n) => String(n).padStart(2, '0')
+    const toLocalIso = (dt) =>
+      `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`
+    return {
+      sleep_start: toLocalIso(sleep),
+      sleep_end: toLocalIso(wake),
+    }
+  } catch {
+    return { sleep_start: '', sleep_end: '' }
+  }
+}
 const energyForHour = (hour) => {
   if (hour >= 9 && hour < 12) return 5
   if (hour >= 12 && hour < 14) return 3
@@ -106,9 +128,11 @@ function App() {
   const [taskForm, setTaskForm] = useState(defaultTaskForm)
   const [availabilityForm, setAvailabilityForm] = useState(defaultAvailabilityForm)
   const [availabilityMode, setAvailabilityMode] = useState('single') // 'single' | 'weekly' | 'busy'
+  const [busyTypeMode, setBusyTypeMode] = useState('single') // 'single' | 'weekly'
   const [timeBlocks, setTimeBlocks] = useState([])
   const [busyBlockForm, setBusyBlockForm] = useState({ date: pageDate, start_time: '12:00', end_time: '13:00' })
   const [isBusyModalOpen, setIsBusyModalOpen] = useState(false)
+  const [selectedBusyWeekdays, setSelectedBusyWeekdays] = useState(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'])
   const [weeklyForm, setWeeklyForm] = useState(defaultWeeklyForm)
   const [selectedWeekdays, setSelectedWeekdays] = useState(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'])
   const [endOfDayDraft, setEndOfDayDraft] = useState('22:00')
@@ -124,11 +148,14 @@ function App() {
   })
   const [insights, setInsights] = useState(null)
   const [readinessData, setReadinessData] = useState(null)
+  const initialSleep = getDefaultSleepInterval(pageDate)
   const [readinessForm, setReadinessForm] = useState({
     date: pageDate,
     energy: 3,
     sleep_hours: '',
     sleep_quality: '',
+    sleep_start: initialSleep.sleep_start,
+    sleep_end: initialSleep.sleep_end,
   })
   const [selectedTaskDetails, setSelectedTaskDetails] = useState(null)
   const [editingTask, setEditingTask] = useState(null)
@@ -162,7 +189,10 @@ function App() {
     if (readinessRes?.checkin) {
       setReadinessForm((prev) => ({
         ...prev,
+        date: readinessRes.checkin.date ? String(readinessRes.checkin.date) : prev.date,
         energy: readinessRes.checkin.energy ?? prev.energy,
+        sleep_start: readinessRes.checkin.sleep_start || prev.sleep_start,
+        sleep_end: readinessRes.checkin.sleep_end || prev.sleep_end,
         sleep_hours: readinessRes.checkin.sleep_hours !== null && readinessRes.checkin.sleep_hours !== undefined ? String(readinessRes.checkin.sleep_hours) : '',
         sleep_quality: readinessRes.checkin.sleep_quality !== null && readinessRes.checkin.sleep_quality !== undefined ? String(readinessRes.checkin.sleep_quality) : '',
       }))
@@ -315,6 +345,16 @@ function App() {
       setError('End time must be after start time.')
       return
     }
+
+    const now = new Date()
+    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+    const currentTimeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
+
+    if (busyBlockForm.date < todayStr || (busyBlockForm.date === todayStr && busyBlockForm.start_time < currentTimeStr)) {
+      setError('Cannot add a busy block for a time that has already passed.')
+      return
+    }
+
     await runAction('busy-block', async () => {
       const payload = {
         date: busyBlockForm.date,
@@ -327,6 +367,36 @@ function App() {
       await refreshDashboard()
       setIsBusyModalOpen(false)
       setBusyBlockForm({ date: busyBlockForm.date, start_time: '12:00', end_time: '13:00' })
+    })
+  }
+
+  const handleWeeklyBusyBlockSubmit = async (event) => {
+    event.preventDefault()
+    if (busyBlockForm.start_time >= busyBlockForm.end_time) {
+      setError('End time must be after start time.')
+      return
+    }
+    if (selectedBusyWeekdays.length === 0) {
+      setError('Select at least one weekday.')
+      return
+    }
+    await runAction('weekly-busy-block', async () => {
+      const result = await api.addWeeklyTimeBlocks({
+        weekdays: selectedBusyWeekdays,
+        start_time: busyBlockForm.start_time,
+        end_time: busyBlockForm.end_time,
+      })
+      setStatusMessage(result.message || 'Weekly recurring busy block created.')
+      await refreshDashboard()
+      setIsBusyModalOpen(false)
+    })
+  }
+
+  const handleBusyBlockDelete = async (block) => {
+    await runAction('delete-busy-block', async () => {
+      await api.deleteTimeBlock(block)
+      setStatusMessage('Busy block removed.')
+      await refreshDashboard()
     })
   }
 
@@ -376,29 +446,60 @@ function App() {
 
   const handleReadinessSubmit = async (event) => {
     event.preventDefault()
-    const sleepHoursVal = readinessForm.sleep_hours !== '' && !Number.isNaN(Number(readinessForm.sleep_hours))
-      ? Number(readinessForm.sleep_hours)
-      : null
+    let sleepHoursVal = null
+    let targetDate = readinessForm.date || pageDate
+
+    if (readinessForm.sleep_start && readinessForm.sleep_end) {
+      const start = new Date(readinessForm.sleep_start)
+      const end = new Date(readinessForm.sleep_end)
+      if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+        setError('Invalid sleep start or wake-up datetime.')
+        return
+      }
+      if (end <= start) {
+        setError('Wake-up time must be after sleep start time.')
+        return
+      }
+      const durationHours = Math.round(((end.getTime() - start.getTime()) / 3600000) * 100) / 100
+      if (durationHours <= 0 || durationHours > 24) {
+        setError('Sleep duration must be greater than 0 and cannot exceed 24 hours.')
+        return
+      }
+      if (end > new Date()) {
+        setError('Wake-up time cannot be in the future. Check-ins record actual past or completed sleep.')
+        return
+      }
+      sleepHoursVal = durationHours
+      const pad = (n) => String(n).padStart(2, '0')
+      targetDate = `${end.getFullYear()}-${pad(end.getMonth() + 1)}-${pad(end.getDate())}`
+    } else if (readinessForm.sleep_start || readinessForm.sleep_end) {
+      setError('Please provide both sleep start and wake-up times, or leave both empty.')
+      return
+    } else if (readinessForm.sleep_hours !== '' && !Number.isNaN(Number(readinessForm.sleep_hours))) {
+      sleepHoursVal = Number(readinessForm.sleep_hours)
+      if (sleepHoursVal < 0 || sleepHoursVal > 24) {
+        setError('Sleep duration must be between 0 and 24 hours.')
+        return
+      }
+    }
+
     const sleepQualityVal = readinessForm.sleep_quality !== '' && !Number.isNaN(Number(readinessForm.sleep_quality))
       ? Number(readinessForm.sleep_quality)
       : null
 
-    if (sleepHoursVal !== null && (sleepHoursVal < 0 || sleepHoursVal > 24)) {
-      setError('Sleep duration must be between 0 and 24 hours.')
-      return
-    }
     if (sleepQualityVal !== null && (sleepQualityVal < 1 || sleepQualityVal > 5)) {
       setError('Sleep quality must be between 1 and 5.')
       return
     }
 
     await runAction('readiness-checkin', async () => {
-      const targetDate = readinessForm.date || pageDate
       const payload = {
         date: targetDate,
         energy: Number(readinessForm.energy) || biologicalState?.manual_energy || 3,
         sleep_hours: sleepHoursVal,
         sleep_quality: sleepQualityVal,
+        sleep_start: readinessForm.sleep_start || null,
+        sleep_end: readinessForm.sleep_end || null,
       }
       const result = await api.saveReadiness(payload)
       setStatusMessage(result.message)
@@ -536,6 +637,37 @@ function App() {
   const skippedFeedback = feedback.filter((entry) => entry.completion_status === 'skipped')
   const partialFeedback = feedback.filter((entry) => entry.completion_status === 'partial')
   const activeInsights = insights || computeProductivityInsights(feedback)
+
+  const derivedSleepDuration = useMemo(() => {
+    if (!readinessForm.sleep_start || !readinessForm.sleep_end) return null
+    const start = new Date(readinessForm.sleep_start)
+    const end = new Date(readinessForm.sleep_end)
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return null
+    const diffMs = end.getTime() - start.getTime()
+    if (diffMs <= 0) return null
+    const hours = Math.round((diffMs / 3600000) * 100) / 100
+    if (hours > 24) return null
+    return hours
+  }, [readinessForm.sleep_start, readinessForm.sleep_end])
+
+  const derivedWakeDate = useMemo(() => {
+    if (!readinessForm.sleep_end) return readinessForm.date || pageDate
+    try {
+      const end = new Date(readinessForm.sleep_end)
+      if (Number.isNaN(end.getTime())) return readinessForm.date || pageDate
+      const pad = (n) => String(n).padStart(2, '0')
+      return `${end.getFullYear()}-${pad(end.getMonth() + 1)}-${pad(end.getDate())}`
+    } catch {
+      return readinessForm.date || pageDate
+    }
+  }, [readinessForm.sleep_end, readinessForm.date])
+
+  const isWakeInFuture = useMemo(() => {
+    if (!readinessForm.sleep_end) return false
+    const end = new Date(readinessForm.sleep_end)
+    return !Number.isNaN(end.getTime()) && end.getTime() > pageLoadedAt.getTime()
+  }, [readinessForm.sleep_end])
+
   const activeReadiness = useMemo(() => {
     if (!activeIsToday) {
       return {
@@ -549,8 +681,9 @@ function App() {
         disclaimer: 'Heuristic estimate based on self-reported inputs. Not a medical or cognitive measurement.',
       }
     }
-    return calculateReadiness(readinessForm.energy, readinessForm.sleep_hours, readinessForm.sleep_quality)
-  }, [activeIsToday, readinessForm.energy, readinessForm.sleep_hours, readinessForm.sleep_quality])
+    const effectiveSleepHours = derivedSleepDuration != null ? derivedSleepDuration : readinessForm.sleep_hours
+    return calculateReadiness(readinessForm.energy, effectiveSleepHours, readinessForm.sleep_quality)
+  }, [activeIsToday, readinessForm.energy, derivedSleepDuration, readinessForm.sleep_hours, readinessForm.sleep_quality])
   const chartData = Array.from({ length: 24 }, (_, hour) => ({ hour, energy: energyForHour(hour) }))
   const now = pageLoadedAt
   const currentHour = now.getHours() + now.getMinutes() / 60
@@ -946,11 +1079,19 @@ function App() {
                   </p>
                   <h2>{activeIsToday ? 'Today’s readiness score' : `${selectedDay.day_name} readiness`}</h2>
                 </div>
-                <span className={`level-badge level-${activeReadiness.level}`}>
-                  {activeReadiness.level === 'high' ? 'High Readiness' :
-                   activeReadiness.level === 'moderate' ? 'Moderate Readiness' :
-                   activeReadiness.level === 'low' ? 'Low Readiness' : 'Unknown'}
-                </span>
+                <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                  <span className="subtle-pill">Manual entry (No wearable connected)</span>
+                  <span className={`level-badge level-${activeReadiness.level}`}>
+                    {activeReadiness.level === 'high' ? 'High Readiness' :
+                     activeReadiness.level === 'moderate' ? 'Moderate Readiness' :
+                     activeReadiness.level === 'low' ? 'Low Readiness' : 'Unknown'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="wearable-status-callout">
+                <span className="wearable-status-dot disconnected" aria-hidden="true"></span>
+                <span>Self-reported check-in. (No wearable device or health tracking service is currently connected; manual entry is required).</span>
               </div>
 
               {activeIsToday ? (
@@ -984,10 +1125,14 @@ function App() {
                     <div className={`readiness-chip ${activeReadiness.components?.sleep_hours ? 'present' : 'missing'}`}>
                       <span className="chip-label">Sleep Duration</span>
                       <strong>
-                        {readinessForm.sleep_hours ? `${readinessForm.sleep_hours} hrs` : 'Missing'}
+                        {derivedSleepDuration != null
+                          ? `${derivedSleepDuration} hrs`
+                          : (readinessForm.sleep_hours ? `${readinessForm.sleep_hours} hrs` : 'Missing')}
                       </strong>
                       <span className="chip-sub">
-                        {readinessForm.sleep_hours ? (activeReadiness.is_complete ? '35% weight' : 'Active weight') : 'Optional'}
+                        {(derivedSleepDuration != null || readinessForm.sleep_hours)
+                          ? (activeReadiness.is_complete ? '35% weight' : 'Active weight')
+                          : 'Optional'}
                       </span>
                     </div>
 
@@ -1035,18 +1180,33 @@ function App() {
                   <p className="eyebrow">PERSISTENT CHECK-IN</p>
                   <h2>Daily readiness check-in</h2>
                 </div>
-                <span className="subtle-pill">{readinessData?.has_checkin ? 'Logged in SQLite' : 'New check-in'}</span>
+                <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                  <span className="subtle-pill">{readinessData?.has_checkin ? 'Logged in SQLite' : 'New check-in'}</span>
+                  <span className="subtle-pill">Manual entry (No wearable connected)</span>
+                </div>
               </div>
 
               <form className="readiness-form form-stack" onSubmit={handleReadinessSubmit}>
                 <label className="field-label">
-                  Check-in date
+                  Check-in date (wake date)
                   <input
                     type="date"
                     required
                     value={readinessForm.date}
-                    onChange={(e) => setReadinessForm({ ...readinessForm, date: e.target.value })}
+                    onChange={(e) => {
+                      const newDate = e.target.value
+                      setReadinessForm((prev) => {
+                        const newInterval = getDefaultSleepInterval(newDate)
+                        return {
+                          ...prev,
+                          date: newDate,
+                          sleep_start: newInterval.sleep_start,
+                          sleep_end: newInterval.sleep_end,
+                        }
+                      })
+                    }}
                   />
+                  <span className="input-unit">Check-ins record your actual wake-up state for today or past days. Future energy is not predicted.</span>
                 </label>
 
                 <div className="field-label">
@@ -1073,37 +1233,71 @@ function App() {
 
                 <div className="two-fields">
                   <label className="field-label">
-                    Sleep duration (hours) · optional
+                    Sleep start time (local) · optional
                     <input
-                      type="number"
-                      step="0.5"
-                      min="0"
-                      max="24"
-                      placeholder="e.g. 7.5"
-                      value={readinessForm.sleep_hours}
-                      onChange={(e) => setReadinessForm({ ...readinessForm, sleep_hours: e.target.value })}
+                      type="datetime-local"
+                      value={readinessForm.sleep_start}
+                      onChange={(e) => setReadinessForm({ ...readinessForm, sleep_start: e.target.value })}
                     />
-                    <span className="input-unit">0.0–24.0h</span>
                   </label>
 
-                  <div className="field-label">
-                    Sleep quality (1–5) · optional
-                    <div className="choice-row quality-choices" role="group" aria-label="Sleep quality choice">
-                      {[1, 2, 3, 4, 5].map((q) => (
-                        <button
-                          key={q}
-                          type="button"
-                          className={`choice-chip ${readinessForm.sleep_quality === String(q) ? 'selected' : ''}`}
-                          aria-pressed={readinessForm.sleep_quality === String(q)}
-                          onClick={() => setReadinessForm({
-                            ...readinessForm,
-                            sleep_quality: readinessForm.sleep_quality === String(q) ? '' : String(q)
-                          })}
-                        >
-                          {q}★
-                        </button>
-                      ))}
+                  <label className="field-label">
+                    Wake-up time (local) · optional
+                    <input
+                      type="datetime-local"
+                      value={readinessForm.sleep_end}
+                      onChange={(e) => {
+                        const newEnd = e.target.value
+                        let newDate = readinessForm.date
+                        if (newEnd) {
+                          try {
+                            const d = new Date(newEnd)
+                            if (!Number.isNaN(d.getTime())) {
+                              const pad = (n) => String(n).padStart(2, '0')
+                              newDate = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+                            }
+                          } catch { /* keep current date */ }
+                        }
+                        setReadinessForm({ ...readinessForm, sleep_end: newEnd, date: newDate })
+                      }}
+                    />
+                  </label>
+                </div>
+
+                {derivedSleepDuration !== null ? (
+                  isWakeInFuture ? (
+                    <div className="derived-sleep-badge text-warning">
+                      <span>Wake-up time cannot be in the future. Check-ins record completed sleep.</span>
                     </div>
+                  ) : (
+                    <div className="derived-sleep-badge">
+                      <span>Calculated sleep duration: <strong>{derivedSleepDuration}h</strong></span>
+                      <span className="badge-sub">Associated with wake date: <strong>{derivedWakeDate}</strong></span>
+                    </div>
+                  )
+                ) : (readinessForm.sleep_start && readinessForm.sleep_end) ? (
+                  <div className="derived-sleep-badge text-warning">
+                    <span>Invalid time interval: wake-up time must be after sleep start time (max 24h).</span>
+                  </div>
+                ) : null}
+
+                <div className="field-label">
+                  Sleep quality (1–5) · optional
+                  <div className="choice-row quality-choices" role="group" aria-label="Sleep quality choice">
+                    {[1, 2, 3, 4, 5].map((q) => (
+                      <button
+                        key={q}
+                        type="button"
+                        className={`choice-chip ${readinessForm.sleep_quality === String(q) ? 'selected' : ''}`}
+                        aria-pressed={readinessForm.sleep_quality === String(q)}
+                        onClick={() => setReadinessForm({
+                          ...readinessForm,
+                          sleep_quality: readinessForm.sleep_quality === String(q) ? '' : String(q)
+                        })}
+                      >
+                        {q}★
+                      </button>
+                    ))}
                   </div>
                 </div>
 
@@ -1116,7 +1310,7 @@ function App() {
                 </button>
 
                 <p className="fine-print">
-                  Saved directly to SQLite. Updates today’s scheduling preferences without violating deadlines, manual placements, or availability constraints.
+                  Self-reported check-in saved directly to SQLite. No wearable device or health tracking service is currently connected; manual entry is required. Updates today’s scheduling preferences without violating deadlines, manual placements, or availability constraints.
                 </p>
               </form>
             </article>
@@ -1236,8 +1430,18 @@ function App() {
                     </span>
                     {selectedDayBusyBlocks.map((block, index) => (
                       <div className="window-row busy-block-row" key={`busy-disp-${block.date}-${block.start_time}-${block.end_time}-${index}`}>
-                        <span className="window-date" style={{ color: '#ef4444' }}>⛔ Busy</span>
+                        <span className="window-date" style={{ color: '#ef4444' }}>⛔ Busy {block.is_recurring ? '(Weekly)' : ''}</span>
                         <strong>{block.start_time} <span>–</span> {block.end_time}</strong>
+                        <button
+                          className="icon-button"
+                          type="button"
+                          aria-label={`Remove busy block ${block.start_time} to ${block.end_time}`}
+                          onClick={() => handleBusyBlockDelete(block)}
+                          disabled={Boolean(busy)}
+                          title="Remove busy block"
+                        >
+                          ×
+                        </button>
                       </div>
                     ))}
                   </div>
@@ -1282,50 +1486,135 @@ function App() {
                   <button className="button button-small" type="submit" disabled={Boolean(busy)}>{busy === 'availability' ? 'Adding…' : 'Add window'}</button>
                 </form>
               ) : availabilityMode === 'busy' ? (
-                <form className="busy-block-form" onSubmit={handleBusyBlockSubmit}>
-                  <div className="three-fields">
-                    <label className="field-label">
-                      Date
-                      <input
-                        type="date"
-                        required
-                        value={busyBlockForm.date}
-                        onChange={(event) => setBusyBlockForm({ ...busyBlockForm, date: event.target.value })}
-                      />
-                    </label>
-                    <label className="field-label">
-                      From
-                      <input
-                        type="time"
-                        required
-                        value={busyBlockForm.start_time}
-                        onChange={(event) => setBusyBlockForm({ ...busyBlockForm, start_time: event.target.value })}
-                      />
-                    </label>
-                    <label className="field-label">
-                      To
-                      <input
-                        type="time"
-                        required
-                        value={busyBlockForm.end_time}
-                        onChange={(event) => setBusyBlockForm({ ...busyBlockForm, end_time: event.target.value })}
-                      />
-                    </label>
-                  </div>
-                  <div style={{ display: 'flex', gap: '8px', marginTop: '10px' }}>
-                    <button className="button button-small" type="submit" disabled={Boolean(busy)}>
-                      {busy === 'busy-block' ? 'Marking busy…' : 'Mark busy block'}
+                <div>
+                  <div className="busy-type-toggle" style={{ display: 'flex', gap: '8px', marginBottom: '12px' }}>
+                    <button
+                      type="button"
+                      className={`mode-tab ${busyTypeMode === 'single' ? 'active' : ''}`}
+                      onClick={() => setBusyTypeMode('single')}
+                      style={{ padding: '4px 10px', fontSize: '12px' }}
+                    >
+                      Single date
                     </button>
                     <button
-                      className="button button-quiet button-small"
                       type="button"
-                      onClick={() => setAvailabilityMode('single')}
-                      disabled={Boolean(busy)}
+                      className={`mode-tab ${busyTypeMode === 'weekly' ? 'active' : ''}`}
+                      onClick={() => setBusyTypeMode('weekly')}
+                      style={{ padding: '4px 10px', fontSize: '12px' }}
                     >
-                      Cancel
+                      Weekly recurring
                     </button>
                   </div>
-                </form>
+
+                  {busyTypeMode === 'single' ? (
+                    <form className="busy-block-form" onSubmit={handleBusyBlockSubmit}>
+                      <div className="three-fields">
+                        <label className="field-label">
+                          Date
+                          <input
+                            type="date"
+                            required
+                            value={busyBlockForm.date}
+                            onChange={(event) => setBusyBlockForm({ ...busyBlockForm, date: event.target.value })}
+                          />
+                        </label>
+                        <label className="field-label">
+                          From
+                          <input
+                            type="time"
+                            required
+                            value={busyBlockForm.start_time}
+                            onChange={(event) => setBusyBlockForm({ ...busyBlockForm, start_time: event.target.value })}
+                          />
+                        </label>
+                        <label className="field-label">
+                          To
+                          <input
+                            type="time"
+                            required
+                            value={busyBlockForm.end_time}
+                            onChange={(event) => setBusyBlockForm({ ...busyBlockForm, end_time: event.target.value })}
+                          />
+                        </label>
+                      </div>
+                      <div style={{ display: 'flex', gap: '8px', marginTop: '10px' }}>
+                        <button className="button button-small" type="submit" disabled={Boolean(busy)}>
+                          {busy === 'busy-block' ? 'Marking busy…' : 'Mark busy block'}
+                        </button>
+                        <button
+                          className="button button-quiet button-small"
+                          type="button"
+                          onClick={() => setAvailabilityMode('single')}
+                          disabled={Boolean(busy)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <form className="weekly-busy-form" onSubmit={handleWeeklyBusyBlockSubmit}>
+                      <div className="weekday-picker-header">
+                        <span className="field-title">Select weekdays for recurring busy block</span>
+                        <div className="preset-links">
+                          <button type="button" className="text-link" onClick={() => setSelectedBusyWeekdays(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'])}>Mon–Fri</button>
+                          <button type="button" className="text-link" onClick={() => setSelectedBusyWeekdays(['Saturday', 'Sunday'])}>Sat–Sun</button>
+                          <button type="button" className="text-link" onClick={() => setSelectedBusyWeekdays(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'])}>All</button>
+                        </div>
+                      </div>
+                      <div className="weekday-checkbox-group" role="group" aria-label="Recurring busy days">
+                        {['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map((day) => (
+                          <label key={`busy-wd-${day}`} className={`weekday-chip ${selectedBusyWeekdays.includes(day) ? 'checked' : ''}`}>
+                            <input
+                              type="checkbox"
+                              checked={selectedBusyWeekdays.includes(day)}
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setSelectedBusyWeekdays([...selectedBusyWeekdays, day])
+                                } else {
+                                  setSelectedBusyWeekdays(selectedBusyWeekdays.filter((d) => d !== day))
+                                }
+                              }}
+                            />
+                            {day.slice(0, 3)}
+                          </label>
+                        ))}
+                      </div>
+                      <div className="two-fields" style={{ marginTop: '10px' }}>
+                        <label className="field-label">
+                          From
+                          <input
+                            type="time"
+                            required
+                            value={busyBlockForm.start_time}
+                            onChange={(event) => setBusyBlockForm({ ...busyBlockForm, start_time: event.target.value })}
+                          />
+                        </label>
+                        <label className="field-label">
+                          To
+                          <input
+                            type="time"
+                            required
+                            value={busyBlockForm.end_time}
+                            onChange={(event) => setBusyBlockForm({ ...busyBlockForm, end_time: event.target.value })}
+                          />
+                        </label>
+                      </div>
+                      <div style={{ display: 'flex', gap: '8px', marginTop: '10px' }}>
+                        <button className="button button-small" type="submit" disabled={Boolean(busy)}>
+                          {busy === 'weekly-busy-block' ? 'Marking weekly…' : 'Mark weekly busy block'}
+                        </button>
+                        <button
+                          className="button button-quiet button-small"
+                          type="button"
+                          onClick={() => setAvailabilityMode('single')}
+                          disabled={Boolean(busy)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </div>
               ) : (
                 <form className="weekly-availability-form" onSubmit={handleWeeklyAvailabilitySubmit}>
                   <div className="weekday-picker-header">
@@ -1509,6 +1798,11 @@ function App() {
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                           <span className="type-label">{entry.type === 'task' ? 'TASK' : entry.type === 'break' ? 'BREAK' : 'UNSCHEDULED'}</span>
                           <h3>{entry.task}</h3>
+                          {entry.session_count > 1 ? (
+                            <span className="session-pill" style={{ fontSize: '11px', background: '#1e293b', border: '1px solid #334155', color: '#93c5fd', padding: '2px 7px', borderRadius: '4px', fontWeight: 600 }}>
+                              Part {entry.session_index} of {entry.session_count}
+                            </span>
+                          ) : null}
                           {entry.task_id != null ? (
                             <>
                               <button
@@ -1537,7 +1831,12 @@ function App() {
                             </>
                           ) : null}
                         </div>
-                        {entry.duration ? <span className="duration-tag">{formatMinutes(entry.duration)}</span> : null}
+                        {entry.duration ? (
+                          <span className="duration-tag">
+                            {formatMinutes(entry.duration)}
+                            {entry.total_duration && entry.total_duration !== entry.duration ? ` (of ${formatMinutes(entry.total_duration)})` : ''}
+                          </span>
+                        ) : null}
                       </div>
                       {entry.type === 'task' ? (
                         <div className="task-attributes">
@@ -1930,7 +2229,7 @@ function App() {
 
                           return (
                             <div
-                              key={task.task_id || task.task}
+                              key={task.session_index != null ? `cal-task-${task.task_id}-${task.session_index}` : (task.task_id || task.task)}
                               className={`calendar-task-block ${isSelected ? 'selected' : ''}`}
                               style={{ top: `${Math.max(0, top)}px`, height: `${height}px` }}
                               draggable={!busy}

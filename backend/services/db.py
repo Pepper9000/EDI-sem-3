@@ -78,6 +78,17 @@ def init_db(db_path: Path | str | None = None) -> None:
             """)
 
             conn.execute("""
+                CREATE TABLE IF NOT EXISTS recurring_busy_blocks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    weekdays TEXT NOT NULL,
+                    start_time TEXT NOT NULL,
+                    end_time TEXT NOT NULL,
+                    type TEXT NOT NULL DEFAULT 'busy',
+                    UNIQUE(weekdays, start_time, end_time, type)
+                );
+            """)
+
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS settings (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
@@ -117,9 +128,18 @@ def init_db(db_path: Path | str | None = None) -> None:
                     date TEXT PRIMARY KEY,
                     energy INTEGER NOT NULL CHECK(energy BETWEEN 1 AND 5),
                     sleep_hours REAL CHECK(sleep_hours IS NULL OR (sleep_hours >= 0.0 AND sleep_hours <= 24.0)),
-                    sleep_quality INTEGER CHECK(sleep_quality IS NULL OR (sleep_quality BETWEEN 1 AND 5))
+                    sleep_quality INTEGER CHECK(sleep_quality IS NULL OR (sleep_quality BETWEEN 1 AND 5)),
+                    sleep_start TEXT,
+                    sleep_end TEXT
                 );
             """)
+
+            cursor = conn.execute("PRAGMA table_info(readiness_checkins)")
+            rc_columns = {row["name"] for row in cursor.fetchall()}
+            if "sleep_start" not in rc_columns:
+                conn.execute("ALTER TABLE readiness_checkins ADD COLUMN sleep_start TEXT;")
+            if "sleep_end" not in rc_columns:
+                conn.execute("ALTER TABLE readiness_checkins ADD COLUMN sleep_end TEXT;")
     finally:
         conn.close()
 
@@ -179,6 +199,22 @@ def load_all(db_path: Path | str | None = None) -> dict[str, Any]:
                 )
             )
 
+        # Load recurring_busy_blocks
+        cursor = conn.execute("SELECT id, weekdays, start_time, end_time, type FROM recurring_busy_blocks ORDER BY id")
+        recurring_busy_rules: list[dict[str, Any]] = []
+        for row in cursor.fetchall():
+            try:
+                w_list = json.loads(row["weekdays"])
+            except Exception:
+                w_list = [int(x) for x in row["weekdays"].split(",") if x.strip().isdigit()]
+            recurring_busy_rules.append({
+                "id": row["id"],
+                "weekdays": w_list,
+                "start_time": row["start_time"],
+                "end_time": row["end_time"],
+                "type": row["type"],
+            })
+
         # Load settings
         cursor = conn.execute("SELECT key, value FROM settings")
         settings: dict[str, Any] = {}
@@ -227,7 +263,7 @@ def load_all(db_path: Path | str | None = None) -> dict[str, Any]:
         next_task_id = max((t.id for t in tasks if t.id is not None), default=0) + 1
 
         # Load readiness_checkins
-        cursor = conn.execute("SELECT date, energy, sleep_hours, sleep_quality FROM readiness_checkins ORDER BY date")
+        cursor = conn.execute("SELECT date, energy, sleep_hours, sleep_quality, sleep_start, sleep_end FROM readiness_checkins ORDER BY date")
         daily_checkins: dict[date, DailyCheckIn] = {}
         for row in cursor.fetchall():
             d = date.fromisoformat(row["date"])
@@ -236,6 +272,8 @@ def load_all(db_path: Path | str | None = None) -> dict[str, Any]:
                 energy=row["energy"],
                 sleep_hours=row["sleep_hours"],
                 sleep_quality=row["sleep_quality"],
+                sleep_start=row["sleep_start"],
+                sleep_end=row["sleep_end"],
             )
 
         return {
@@ -243,6 +281,7 @@ def load_all(db_path: Path | str | None = None) -> dict[str, Any]:
             "manual_placements": manual_placements,
             "availability": availability,
             "time_blocks": time_blocks,
+            "recurring_busy_rules": recurring_busy_rules,
             "settings": parsed_settings,
             "feedback": feedback,
             "daily_checkins": daily_checkins,
@@ -494,11 +533,84 @@ def add_time_block(block: TimeBlock, db_path: Path | str | None = None) -> bool:
         conn.close()
 
 
+def delete_time_block(
+    date_str: str, start_time: str, end_time: str, db_path: Path | str | None = None
+) -> bool:
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            cursor = conn.execute(
+                "DELETE FROM time_blocks WHERE date = ? AND start_time = ? AND end_time = ?",
+                (date_str, start_time, end_time),
+            )
+            return cursor.rowcount > 0
+    finally:
+        conn.close()
+
+
+def add_recurring_busy_rule(
+    weekdays: list[int | str], start_time: str, end_time: str, type_str: str = "busy", db_path: Path | str | None = None
+) -> int:
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            weekdays_json = json.dumps(weekdays)
+            cursor = conn.execute(
+                """
+                INSERT OR IGNORE INTO recurring_busy_blocks (weekdays, start_time, end_time, type)
+                VALUES (?, ?, ?, ?)
+                """,
+                (weekdays_json, start_time, end_time, type_str),
+            )
+            if cursor.rowcount > 0:
+                return cursor.lastrowid
+            row = conn.execute(
+                "SELECT id FROM recurring_busy_blocks WHERE weekdays = ? AND start_time = ? AND end_time = ? AND type = ?",
+                (weekdays_json, start_time, end_time, type_str),
+            ).fetchone()
+            return row["id"] if row else 0
+    finally:
+        conn.close()
+
+
+def get_recurring_busy_rules(db_path: Path | str | None = None) -> list[dict[str, Any]]:
+    conn = get_connection(db_path)
+    try:
+        cursor = conn.execute("SELECT id, weekdays, start_time, end_time, type FROM recurring_busy_blocks ORDER BY id")
+        rules = []
+        for row in cursor.fetchall():
+            try:
+                w_list = json.loads(row["weekdays"])
+            except Exception:
+                w_list = [int(x) for x in row["weekdays"].split(",") if x.strip().isdigit()]
+            rules.append({
+                "id": row["id"],
+                "weekdays": w_list,
+                "start_time": row["start_time"],
+                "end_time": row["end_time"],
+                "type": row["type"],
+            })
+        return rules
+    finally:
+        conn.close()
+
+
+def delete_recurring_busy_rule(rule_id: int, db_path: Path | str | None = None) -> bool:
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            cursor = conn.execute("DELETE FROM recurring_busy_blocks WHERE id = ?", (rule_id,))
+            return cursor.rowcount > 0
+    finally:
+        conn.close()
+
+
 def clear_time_blocks(db_path: Path | str | None = None) -> None:
     conn = get_connection(db_path)
     try:
         with conn:
             conn.execute("DELETE FROM time_blocks")
+            conn.execute("DELETE FROM recurring_busy_blocks")
     finally:
         conn.close()
 
@@ -567,18 +679,22 @@ def save_daily_checkin(checkin: DailyCheckIn, db_path: Path | str | None = None)
         with conn:
             conn.execute(
                 """
-                INSERT INTO readiness_checkins (date, energy, sleep_hours, sleep_quality)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO readiness_checkins (date, energy, sleep_hours, sleep_quality, sleep_start, sleep_end)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(date) DO UPDATE SET
                     energy=excluded.energy,
                     sleep_hours=excluded.sleep_hours,
-                    sleep_quality=excluded.sleep_quality
+                    sleep_quality=excluded.sleep_quality,
+                    sleep_start=excluded.sleep_start,
+                    sleep_end=excluded.sleep_end
                 """,
                 (
                     str(checkin.date),
                     checkin.energy,
                     checkin.sleep_hours,
                     checkin.sleep_quality,
+                    checkin.sleep_start,
+                    checkin.sleep_end,
                 ),
             )
     finally:
@@ -589,7 +705,7 @@ def get_daily_checkin(checkin_date: date, db_path: Path | str | None = None) -> 
     conn = get_connection(db_path)
     try:
         cursor = conn.execute(
-            "SELECT date, energy, sleep_hours, sleep_quality FROM readiness_checkins WHERE date = ?",
+            "SELECT date, energy, sleep_hours, sleep_quality, sleep_start, sleep_end FROM readiness_checkins WHERE date = ?",
             (str(checkin_date),),
         )
         row = cursor.fetchone()
@@ -600,6 +716,8 @@ def get_daily_checkin(checkin_date: date, db_path: Path | str | None = None) -> 
             energy=row["energy"],
             sleep_hours=row["sleep_hours"],
             sleep_quality=row["sleep_quality"],
+            sleep_start=row["sleep_start"],
+            sleep_end=row["sleep_end"],
         )
     finally:
         conn.close()
@@ -609,7 +727,7 @@ def get_all_daily_checkins(db_path: Path | str | None = None) -> list[DailyCheck
     conn = get_connection(db_path)
     try:
         cursor = conn.execute(
-            "SELECT date, energy, sleep_hours, sleep_quality FROM readiness_checkins ORDER BY date"
+            "SELECT date, energy, sleep_hours, sleep_quality, sleep_start, sleep_end FROM readiness_checkins ORDER BY date"
         )
         return [
             DailyCheckIn(
@@ -617,6 +735,8 @@ def get_all_daily_checkins(db_path: Path | str | None = None) -> list[DailyCheck
                 energy=row["energy"],
                 sleep_hours=row["sleep_hours"],
                 sleep_quality=row["sleep_quality"],
+                sleep_start=row["sleep_start"],
+                sleep_end=row["sleep_end"],
             )
             for row in cursor.fetchall()
         ]
