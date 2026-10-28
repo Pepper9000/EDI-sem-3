@@ -84,6 +84,70 @@ def validate_task_reschedule(
     return True, None, start_min, end_min
 
 
+def validate_task_update_placement(
+    task_id: int, new_duration: int, new_deadline: date | None
+) -> tuple[bool, str | None]:
+    placement = state_module.manual_placements.get(task_id)
+    if not placement:
+        return True, None
+
+    p_date = placement.get("date")
+    p_start_str = placement.get("start_time")
+    if not p_date or not p_start_str:
+        return True, None
+
+    # 1. Deadline check: placement date cannot be after the new deadline
+    if new_deadline is not None and p_date > new_deadline:
+        return (
+            False,
+            f"Cannot update task: new deadline ({new_deadline}) is before its manually placed slot on {p_date}.",
+        )
+
+    try:
+        p_start_min = state_module.time_to_minutes(p_start_str)
+    except Exception:
+        return False, "Invalid manual placement start time."
+
+    p_end_min = p_start_min + new_duration
+    cutoff = state_module.time_to_minutes(state_module.end_of_day)
+
+    # 2. Cutoff check: task cannot exceed the configured end of day
+    if p_end_min > cutoff:
+        return (
+            False,
+            f"Cannot update task: with duration {new_duration}m, manually placed slot on {p_date} ends at {state_module.minutes_to_time(p_end_min)}, exceeding the {state_module.end_of_day} cutoff.",
+        )
+
+    # 3. Availability and busy intervals check
+    if not state_module.interval_is_available(p_start_min, p_end_min, p_date):
+        return (
+            False,
+            f"Cannot update task: with duration {new_duration}m, manually placed slot on {p_date} ({p_start_str} - {state_module.minutes_to_time(p_end_min)}) falls outside configured availability or conflicts with a busy block.",
+        )
+
+    # 4. Overlap with other manually placed tasks on the same date
+    for other_id, other_placement in state_module.manual_placements.items():
+        if other_id == task_id:
+            continue
+        if other_placement.get("date") != p_date:
+            continue
+        other_task = next((t for t in state_module.tasks if t.id == other_id), None)
+        if not other_task:
+            continue
+        try:
+            o_start = state_module.time_to_minutes(other_placement["start_time"])
+            o_end = o_start + other_task.duration
+            if p_start_min < o_end and p_end_min > o_start:
+                return (
+                    False,
+                    f"Cannot update task: duration {new_duration}m causes manual placement ({p_start_str} - {state_module.minutes_to_time(p_end_min)}) to overlap with manually placed task '{other_task.name}' ({other_placement['start_time']} - {state_module.minutes_to_time(o_end)}).",
+                )
+        except Exception:
+            continue
+
+    return True, None
+
+
 def build_task_explanation(
     task: state_module.Task,
     target_date: date,

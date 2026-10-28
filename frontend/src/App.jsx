@@ -128,6 +128,8 @@ function App() {
     sleep_quality: '',
   })
   const [selectedTaskDetails, setSelectedTaskDetails] = useState(null)
+  const [editingTask, setEditingTask] = useState(null)
+  const [editTaskForm, setEditTaskForm] = useState(defaultTaskForm)
   const [rescheduleForm, setRescheduleForm] = useState({ date: pageDate, start_time: '09:00' })
   const [draggedTask, setDraggedTask] = useState(null)
   const [dragOverDate, setDragOverDate] = useState(null)
@@ -200,6 +202,58 @@ function App() {
       setTaskForm(defaultTaskForm)
       setStatusMessage(result.message)
       await refreshDashboard()
+    })
+  }
+
+  const handleOpenEdit = (task) => {
+    setEditingTask(task)
+    setEditTaskForm({
+      name: task.name,
+      difficulty: task.difficulty,
+      duration: task.duration,
+      importance: task.importance,
+      deadline: task.deadline || '',
+    })
+    setError('')
+  }
+
+  const handleEditTaskSubmit = async (event) => {
+    event.preventDefault()
+    if (!editingTask) return
+    const trimmedName = editTaskForm.name.trim()
+    if (!trimmedName) {
+      setError('Task name is required.')
+      return
+    }
+    const dur = Number(editTaskForm.duration)
+    if (!dur || dur <= 0) {
+      setError('Duration must be greater than 0 minutes.')
+      return
+    }
+
+    await runAction('edit-task', async () => {
+      const payload = {
+        name: trimmedName,
+        difficulty: Number(editTaskForm.difficulty),
+        duration: dur,
+        importance: Number(editTaskForm.importance),
+        deadline: editTaskForm.deadline || null,
+      }
+      const result = await api.updateTask(editingTask.id, payload)
+      await refreshDashboard()
+      if (selectedTaskDetails && (selectedTaskDetails.task_id === editingTask.id || selectedTaskDetails.id === editingTask.id)) {
+        setSelectedTaskDetails((prev) => ({
+          ...prev,
+          task: result.task?.name || payload.name,
+          name: result.task?.name || payload.name,
+          duration: payload.duration,
+          difficulty: payload.difficulty,
+          importance: payload.importance,
+          deadline: payload.deadline,
+        }))
+      }
+      setEditingTask(null)
+      setStatusMessage(result.message || `Task "${payload.name}" updated successfully.`)
     })
   }
 
@@ -1279,6 +1333,7 @@ function App() {
                 </div>
                 <div className="task-row-end">
                   {task.deadline ? <span className="deadline-tag">Due {task.deadline}</span> : null}
+                  <button className="text-button" type="button" onClick={() => handleOpenEdit(task)} disabled={Boolean(busy)}>Edit</button>
                   <button className="text-button danger-text" type="button" onClick={() => handleTaskDelete(task)} disabled={Boolean(busy)}>Remove</button>
                 </div>
               </div>
@@ -1315,9 +1370,24 @@ function App() {
                     <span className="timeline-marker" aria-hidden="true" />
                     <div className="timeline-content">
                       <div className="timeline-title-row">
-                        <div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                           <span className="type-label">{entry.type === 'task' ? 'TASK' : entry.type === 'break' ? 'BREAK' : 'UNSCHEDULED'}</span>
                           <h3>{entry.task}</h3>
+                          {entry.task_id != null ? (
+                            <button
+                              className="edit-task-btn"
+                              type="button"
+                              title="Edit task"
+                              aria-label={`Edit ${entry.task}`}
+                              onClick={() => {
+                                const rawTask = tasks.find((t) => t.id === entry.task_id)
+                                if (rawTask) handleOpenEdit(rawTask)
+                              }}
+                              disabled={Boolean(busy)}
+                            >
+                              Edit
+                            </button>
+                          ) : null}
                         </div>
                         {entry.duration ? <span className="duration-tag">{formatMinutes(entry.duration)}</span> : null}
                       </div>
@@ -1760,6 +1830,20 @@ function App() {
                     </div>
                   ) : null}
 
+                  <button
+                    className="button button-secondary button-wide"
+                    type="button"
+                    style={{ marginBottom: '14px' }}
+                    onClick={() => {
+                      const rawId = selectedTaskDetails.task_id != null ? selectedTaskDetails.task_id : selectedTaskDetails.id
+                      const rawTask = tasks.find((t) => t.id === rawId)
+                      if (rawTask) handleOpenEdit(rawTask)
+                    }}
+                    disabled={Boolean(busy)}
+                  >
+                    Edit Task Attributes…
+                  </button>
+
                   {/* Explicit Reschedule Form */}
                   <form className="reschedule-form" onSubmit={handleExplicitReschedule}>
                     <span className="reschedule-form-title">Explicit Reschedule Action</span>
@@ -1896,6 +1980,107 @@ function App() {
           </div>
         </main>
       )}
+
+      {/* Modal Dialog for In-Place Task Editing */}
+      {editingTask ? (
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="edit-task-title">
+          <div className="modal-card">
+            <div className="panel-heading">
+              <div>
+                <p className="eyebrow">TASK EDITING · ID #{editingTask.id}</p>
+                <h2 id="edit-task-title">Edit Task</h2>
+              </div>
+              <button
+                className="icon-button"
+                type="button"
+                aria-label="Close edit dialog"
+                onClick={() => { setEditingTask(null); setError(''); }}
+                disabled={Boolean(busy)}
+              >
+                ×
+              </button>
+            </div>
+
+            {error ? <div className="error-banner" role="alert" style={{ marginTop: '12px' }}>{error}</div> : null}
+
+            <form className="form-stack edit-task-form" onSubmit={handleEditTaskSubmit}>
+              <label className="field-label">
+                Task name
+                <input
+                  required
+                  minLength={1}
+                  maxLength={120}
+                  value={editTaskForm.name}
+                  onChange={(e) => setEditTaskForm({ ...editTaskForm, name: e.target.value })}
+                  placeholder="e.g. Prepare project brief"
+                />
+              </label>
+              <div className="two-fields">
+                <label className="field-label">
+                  Duration <span className="input-unit">minutes</span>
+                  <input
+                    type="number"
+                    min="1"
+                    step="15"
+                    required
+                    value={editTaskForm.duration}
+                    onChange={(e) => setEditTaskForm({ ...editTaskForm, duration: e.target.value })}
+                  />
+                </label>
+                <label className="field-label">
+                  Deadline <span className="input-unit">optional</span>
+                  <input
+                    type="date"
+                    value={editTaskForm.deadline}
+                    onChange={(e) => setEditTaskForm({ ...editTaskForm, deadline: e.target.value })}
+                  />
+                </label>
+              </div>
+              <div className="two-fields">
+                <label className="field-label">
+                  Difficulty
+                  <output>{editTaskForm.difficulty}/5</output>
+                  <input
+                    type="range"
+                    min="1"
+                    max="5"
+                    value={editTaskForm.difficulty}
+                    onChange={(e) => setEditTaskForm({ ...editTaskForm, difficulty: Number(e.target.value) })}
+                  />
+                </label>
+                <label className="field-label">
+                  Importance
+                  <output>{editTaskForm.importance}/5</output>
+                  <input
+                    type="range"
+                    min="1"
+                    max="5"
+                    value={editTaskForm.importance}
+                    onChange={(e) => setEditTaskForm({ ...editTaskForm, importance: Number(e.target.value) })}
+                  />
+                </label>
+              </div>
+              <div className="modal-actions">
+                <button
+                  className="button button-primary"
+                  type="submit"
+                  disabled={Boolean(busy)}
+                >
+                  {busy === 'edit-task' ? 'Saving changes…' : 'Save changes'}
+                </button>
+                <button
+                  className="button button-quiet"
+                  type="button"
+                  onClick={() => { setEditingTask(null); setError(''); }}
+                  disabled={Boolean(busy)}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
 
       <footer className="page-footer">
         <span>DAYPLAN · 7-DAY CHRONO-PLANNER</span>

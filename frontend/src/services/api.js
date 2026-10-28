@@ -45,6 +45,7 @@ async function request(path, options = {}) {
 const api = {
   getTasks: () => request('/tasks'),
   createTask: (task) => request('/tasks', { method: 'POST', body: JSON.stringify(task) }),
+  updateTask: (taskId, task) => request(`/tasks/${taskId}`, { method: 'PUT', body: JSON.stringify(task) }),
   deleteTask: (taskId) => request(`/tasks/${taskId}`, { method: 'DELETE' }),
   getAvailability: () => request('/availability'),
   addAvailability: async (window) => {

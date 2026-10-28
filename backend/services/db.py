@@ -272,6 +272,57 @@ def add_task(task: Task, db_path: Path | str | None = None) -> None:
         conn.close()
 
 
+def update_task(task: Task, db_path: Path | str | None = None) -> bool:
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            cursor = conn.execute(
+                """
+                UPDATE tasks
+                SET name = ?,
+                    difficulty = ?,
+                    duration = ?,
+                    importance = ?,
+                    deadline = ?
+                WHERE id = ?
+                """,
+                (
+                    task.name,
+                    task.difficulty,
+                    task.duration,
+                    task.importance,
+                    str(task.deadline) if task.deadline else None,
+                    task.id,
+                ),
+            )
+            return cursor.rowcount > 0
+    finally:
+        conn.close()
+
+
+def get_task(task_id: int, db_path: Path | str | None = None) -> Task | None:
+    conn = get_connection(db_path)
+    try:
+        cursor = conn.execute(
+            "SELECT id, name, difficulty, duration, importance, deadline FROM tasks WHERE id = ?",
+            (task_id,),
+        )
+        row = cursor.fetchone()
+        if row is None:
+            return None
+        d_val = date.fromisoformat(row["deadline"]) if row["deadline"] else None
+        return Task(
+            id=row["id"],
+            name=row["name"],
+            difficulty=row["difficulty"],
+            duration=row["duration"],
+            importance=row["importance"],
+            deadline=d_val,
+        )
+    finally:
+        conn.close()
+
+
 def delete_task(task_id: int, db_path: Path | str | None = None) -> bool:
     conn = get_connection(db_path)
     try:

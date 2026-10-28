@@ -1,9 +1,9 @@
 from fastapi import APIRouter, HTTPException
 
-from models.schemas import RescheduleTaskRequest, Task
+from models.schemas import RescheduleTaskRequest, Task, UpdateTaskRequest
 from services import db
 from services import state as state_module
-from services.scheduler import validate_task_reschedule
+from services.scheduler import validate_task_reschedule, validate_task_update_placement
 
 router = APIRouter()
 
@@ -22,6 +22,43 @@ def add_task(task: Task):
 @router.get("/tasks")
 def get_tasks():
     return state_module.tasks
+
+
+@router.put("/tasks/{task_id}")
+def update_task(task_id: int, request: UpdateTaskRequest):
+    existing_task = next((t for t in state_module.tasks if t.id == task_id), None)
+    if existing_task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    is_valid, conflict_reason = validate_task_update_placement(
+        task_id=task_id,
+        new_duration=request.duration,
+        new_deadline=request.deadline,
+    )
+    if not is_valid:
+        raise HTTPException(status_code=409, detail=conflict_reason)
+
+    updated_task = Task(
+        id=task_id,
+        name=request.name,
+        difficulty=request.difficulty,
+        duration=request.duration,
+        importance=request.importance,
+        deadline=request.deadline,
+    )
+
+    try:
+        db.update_task(updated_task, db_path=state_module.active_db_path)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
+
+    existing_task.name = request.name
+    existing_task.difficulty = request.difficulty
+    existing_task.duration = request.duration
+    existing_task.importance = request.importance
+    existing_task.deadline = request.deadline
+
+    return {"message": "Task updated successfully", "task": existing_task}
 
 
 @router.delete("/tasks")

@@ -2255,5 +2255,460 @@ def test_productivity_insights_readiness_summary():
     assert summary["avg_readiness_score"] is not None
 
 
+def test_update_task_success_and_every_field():
+    client.delete("/tasks")
+    create_res = client.post("/tasks", json={
+        "name": "Draft Document",
+        "difficulty": 2,
+        "duration": 30,
+        "importance": 2,
+        "deadline": (date.today() + timedelta(days=5)).isoformat(),
+    })
+    assert create_res.status_code == 200
+    task_id = create_res.json()["task"]["id"]
+
+    new_deadline = (date.today() + timedelta(days=3)).isoformat()
+    update_res = client.put(f"/tasks/{task_id}", json={
+        "name": "Finalize Document",
+        "difficulty": 5,
+        "duration": 60,
+        "importance": 4,
+        "deadline": new_deadline,
+    })
+    assert update_res.status_code == 200
+    updated_data = update_res.json()
+    assert updated_data["message"] == "Task updated successfully"
+    assert updated_data["task"]["id"] == task_id
+    assert updated_data["task"]["name"] == "Finalize Document"
+    assert updated_data["task"]["difficulty"] == 5
+    assert updated_data["task"]["duration"] == 60
+    assert updated_data["task"]["importance"] == 4
+    assert updated_data["task"]["deadline"] == new_deadline
+
+    # Verify task list does NOT create a duplicate task
+    tasks_res = client.get("/tasks")
+    assert tasks_res.status_code == 200
+    task_list = tasks_res.json()
+    assert len(task_list) == 1
+    assert task_list[0]["id"] == task_id
+    assert task_list[0]["name"] == "Finalize Document"
+
+
+def test_update_task_optional_deadline_handling():
+    client.delete("/tasks")
+    initial_deadline = (date.today() + timedelta(days=4)).isoformat()
+    create_res = client.post("/tasks", json={
+        "name": "Task With Deadline",
+        "difficulty": 3,
+        "duration": 45,
+        "importance": 3,
+        "deadline": initial_deadline,
+    })
+    task_id = create_res.json()["task"]["id"]
+
+    # 1. Clear deadline by sending deadline=None
+    clear_res = client.put(f"/tasks/{task_id}", json={
+        "name": "Task Without Deadline",
+        "difficulty": 3,
+        "duration": 45,
+        "importance": 3,
+        "deadline": None,
+    })
+    assert clear_res.status_code == 200
+    assert clear_res.json()["task"]["deadline"] is None
+
+    # 2. Add deadline back
+    new_deadline = (date.today() + timedelta(days=2)).isoformat()
+    readd_res = client.put(f"/tasks/{task_id}", json={
+        "name": "Task With New Deadline",
+        "difficulty": 3,
+        "duration": 45,
+        "importance": 3,
+        "deadline": new_deadline,
+    })
+    assert readd_res.status_code == 200
+    assert readd_res.json()["task"]["deadline"] == new_deadline
+
+
+def test_update_task_unknown_id_returns_404():
+    res = client.put("/tasks/99999", json={
+        "name": "Nonexistent Task",
+        "difficulty": 3,
+        "duration": 60,
+        "importance": 3,
+        "deadline": None,
+    })
+    assert res.status_code == 404
+    assert res.json()["detail"] == "Task not found"
+
+
+def test_update_task_invalid_inputs_returns_422():
+    client.delete("/tasks")
+    create_res = client.post("/tasks", json={
+        "name": "Valid Task",
+        "difficulty": 3,
+        "duration": 60,
+        "importance": 3,
+    })
+    task_id = create_res.json()["task"]["id"]
+
+    # Reject difficulty < 1
+    res = client.put(f"/tasks/{task_id}", json={
+        "name": "Valid Task",
+        "difficulty": 0,
+        "duration": 60,
+        "importance": 3,
+    })
+    assert res.status_code == 422
+
+    # Reject difficulty > 5
+    res = client.put(f"/tasks/{task_id}", json={
+        "name": "Valid Task",
+        "difficulty": 6,
+        "duration": 60,
+        "importance": 3,
+    })
+    assert res.status_code == 422
+
+    # Reject duration <= 0
+    res = client.put(f"/tasks/{task_id}", json={
+        "name": "Valid Task",
+        "difficulty": 3,
+        "duration": 0,
+        "importance": 3,
+    })
+    assert res.status_code == 422
+
+    # Reject importance < 1 or > 5
+    res = client.put(f"/tasks/{task_id}", json={
+        "name": "Valid Task",
+        "difficulty": 3,
+        "duration": 60,
+        "importance": 6,
+    })
+    assert res.status_code == 422
+
+    # Reject empty name
+    res = client.put(f"/tasks/{task_id}", json={
+        "name": "",
+        "difficulty": 3,
+        "duration": 60,
+        "importance": 3,
+    })
+    assert res.status_code == 422
+
+    # Verify task in DB/state remains unchanged
+    curr = client.get("/tasks").json()[0]
+    assert curr["name"] == "Valid Task"
+    assert curr["difficulty"] == 3
+    assert curr["duration"] == 60
+
+
+def test_update_task_persistence_after_sqlite_reload():
+    client.delete("/tasks")
+    create_res = client.post("/tasks", json={
+        "name": "Before Edit",
+        "difficulty": 1,
+        "duration": 30,
+        "importance": 1,
+    })
+    task_id = create_res.json()["task"]["id"]
+
+    d_str = (date.today() + timedelta(days=4)).isoformat()
+    client.put(f"/tasks/{task_id}", json={
+        "name": "After Edit",
+        "difficulty": 4,
+        "duration": 75,
+        "importance": 5,
+        "deadline": d_str,
+    })
+
+    # Check directly using db.get_task
+    from services import db
+    db_task = db.get_task(task_id, db_path=state_module.active_db_path)
+    assert db_task is not None
+    assert db_task.name == "After Edit"
+    assert db_task.difficulty == 4
+    assert db_task.duration == 75
+    assert db_task.importance == 5
+    assert str(db_task.deadline) == d_str
+
+    # Reinitialize state from SQLite
+    state_module.init_state(state_module.active_db_path)
+
+    tasks_res = client.get("/tasks")
+    assert tasks_res.status_code == 200
+    reloaded_tasks = tasks_res.json()
+    assert len(reloaded_tasks) == 1
+    assert reloaded_tasks[0]["name"] == "After Edit"
+    assert reloaded_tasks[0]["difficulty"] == 4
+    assert reloaded_tasks[0]["duration"] == 75
+    assert reloaded_tasks[0]["importance"] == 5
+    assert reloaded_tasks[0]["deadline"] == d_str
+
+
+def test_update_task_reflected_in_generated_schedule():
+    client.delete("/tasks")
+    client.delete("/availability")
+    today = date.today().isoformat()
+    client.post("/availability", json={
+        "date": today,
+        "start_time": "09:00",
+        "end_time": "12:00",
+    })
+
+    create_res = client.post("/tasks", json={
+        "name": "Small Task",
+        "difficulty": 1,
+        "duration": 30,
+        "importance": 2,
+    })
+    task_id = create_res.json()["task"]["id"]
+
+    sched1 = client.get("/schedule").json()
+    t1 = [e for e in sched1["schedule"] if e.get("type") == "task"][0]
+    assert t1["duration"] == 30
+    assert t1["end_time"] == "09:30"
+
+    # Update duration to 90 min and difficulty to 5
+    client.put(f"/tasks/{task_id}", json={
+        "name": "Large Demanding Task",
+        "difficulty": 5,
+        "duration": 90,
+        "importance": 4,
+        "deadline": today,
+    })
+
+    sched2 = client.get("/schedule").json()
+    t2 = [e for e in sched2["schedule"] if e.get("type") == "task"][0]
+    assert t2["task"] == "Large Demanding Task"
+    assert t2["duration"] == 90
+    assert t2["end_time"] == "10:30"
+    assert t2["difficulty"] == 5
+    assert "difficulty of 5/5" in t2["explanation"]
+
+
+def test_update_task_preserves_feedback_history():
+    client.delete("/tasks")
+    client.delete("/feedback")
+    create_res = client.post("/tasks", json={
+        "name": "Coding Session",
+        "difficulty": 4,
+        "duration": 60,
+        "importance": 4,
+    })
+    task_id = create_res.json()["task"]["id"]
+
+    # Log outcome feedback for this task
+    client.post("/feedback", json={
+        "task_name": "Coding Session",
+        "task_id": task_id,
+        "energy": 4,
+        "difficulty": 4,
+        "duration": 60,
+        "actual_duration": 50,
+        "importance": 4,
+        "completed": True,
+        "rating": 5,
+    })
+
+    # Update the task
+    client.put(f"/tasks/{task_id}", json={
+        "name": "Advanced Coding Session",
+        "difficulty": 5,
+        "duration": 90,
+        "importance": 5,
+        "deadline": None,
+    })
+
+    # Verify feedback records are preserved
+    fb_res = client.get("/feedback")
+    assert fb_res.status_code == 200
+    feedback_list = fb_res.json()
+    assert len(feedback_list) == 1
+    assert feedback_list[0]["task_id"] == task_id
+    assert feedback_list[0]["task_name"] == "Coding Session"
+    assert feedback_list[0]["actual_duration"] == 50
+    assert feedback_list[0]["completed"] is True
+
+
+def test_update_task_manual_placement_conflict_deadline_rejects_with_409():
+    client.delete("/tasks")
+    client.delete("/availability")
+    today = date.today()
+    placement_date = today + timedelta(days=3)
+
+    # Availability on placement date
+    client.post("/availability", json={
+        "date": placement_date.isoformat(),
+        "start_time": "10:00",
+        "end_time": "12:00",
+    })
+
+    create_res = client.post("/tasks", json={
+        "name": "Milestone Task",
+        "difficulty": 3,
+        "duration": 60,
+        "importance": 4,
+        "deadline": (today + timedelta(days=5)).isoformat(),
+    })
+    task_id = create_res.json()["task"]["id"]
+
+    # Manually place task on placement_date at 10:00
+    resched_res = client.post(f"/tasks/{task_id}/reschedule", json={
+        "date": placement_date.isoformat(),
+        "start_time": "10:00",
+    })
+    assert resched_res.status_code == 200
+
+    # Try to update deadline to today + 1 (which is BEFORE placement_date)
+    conflicting_deadline = (today + timedelta(days=1)).isoformat()
+    update_res = client.put(f"/tasks/{task_id}", json={
+        "name": "Milestone Task",
+        "difficulty": 3,
+        "duration": 60,
+        "importance": 4,
+        "deadline": conflicting_deadline,
+    })
+    assert update_res.status_code == 409
+    assert "new deadline" in update_res.json()["detail"].lower()
+
+    # Ensure task is unchanged in state and manual placement is intact
+    task_now = client.get("/tasks").json()[0]
+    assert task_now["deadline"] != conflicting_deadline
+    assert task_id in state_module.manual_placements
+
+
+def test_update_task_manual_placement_conflict_cutoff_rejects_with_409():
+    client.delete("/tasks")
+    client.delete("/availability")
+    today = date.today().isoformat()
+    client.put("/settings", json={"end_of_day": "18:00"})
+    client.post("/availability", json={
+        "date": today,
+        "start_time": "16:00",
+        "end_time": "18:00",
+    })
+
+    create_res = client.post("/tasks", json={
+        "name": "Evening Task",
+        "difficulty": 3,
+        "duration": 60,
+        "importance": 3,
+    })
+    task_id = create_res.json()["task"]["id"]
+
+    # Manually place at 17:00 (ends at 18:00, exactly at cutoff)
+    client.post(f"/tasks/{task_id}/reschedule", json={
+        "date": today,
+        "start_time": "17:00",
+    })
+
+    # Try to increase duration to 90 min (17:00 + 90m = 18:30 > 18:00 cutoff)
+    update_res = client.put(f"/tasks/{task_id}", json={
+        "name": "Evening Task",
+        "difficulty": 3,
+        "duration": 90,
+        "importance": 3,
+    })
+    assert update_res.status_code == 409
+    assert "cutoff" in update_res.json()["detail"].lower()
+
+    # Ensure task duration in state remains 60
+    task_now = client.get("/tasks").json()[0]
+    assert task_now["duration"] == 60
+
+
+def test_update_task_manual_placement_conflict_overlap_another_task_rejects_with_409():
+    client.delete("/tasks")
+    client.delete("/availability")
+    today = date.today().isoformat()
+    client.post("/availability", json={
+        "date": today,
+        "start_time": "09:00",
+        "end_time": "13:00",
+    })
+
+    res1 = client.post("/tasks", json={
+        "name": "Task One",
+        "difficulty": 3,
+        "duration": 60,
+        "importance": 3,
+    })
+    task1_id = res1.json()["task"]["id"]
+    res2 = client.post("/tasks", json={
+        "name": "Task Two",
+        "difficulty": 3,
+        "duration": 60,
+        "importance": 3,
+    })
+    task2_id = res2.json()["task"]["id"]
+
+    # Place Task 1 at 09:00 (ends 10:00), Task 2 at 10:00 (ends 11:00)
+    client.post(f"/tasks/{task1_id}/reschedule", json={
+        "date": today,
+        "start_time": "09:00",
+    })
+    client.post(f"/tasks/{task2_id}/reschedule", json={
+        "date": today,
+        "start_time": "10:00",
+    })
+
+    # Try to extend Task 1 to 90 min (09:00 - 10:30, overlaps Task 2!)
+    update_res = client.put(f"/tasks/{task1_id}", json={
+        "name": "Task One Extended",
+        "difficulty": 3,
+        "duration": 90,
+        "importance": 3,
+    })
+    assert update_res.status_code == 409
+    assert "overlap" in update_res.json()["detail"].lower()
+
+    # Ensure Task 1 duration remains 60
+    t1 = next(t for t in client.get("/tasks").json() if t["id"] == task1_id)
+    assert t1["duration"] == 60
+
+
+def test_update_task_preserves_valid_manual_placement():
+    client.delete("/tasks")
+    client.delete("/availability")
+    today = date.today().isoformat()
+    client.post("/availability", json={
+        "date": today,
+        "start_time": "09:00",
+        "end_time": "12:00",
+    })
+
+    create_res = client.post("/tasks", json={
+        "name": "Focused Work",
+        "difficulty": 2,
+        "duration": 60,
+        "importance": 3,
+    })
+    task_id = create_res.json()["task"]["id"]
+
+    client.post(f"/tasks/{task_id}/reschedule", json={
+        "date": today,
+        "start_time": "09:00",
+    })
+
+    # Update to shorter duration and higher difficulty (safe with manual placement)
+    update_res = client.put(f"/tasks/{task_id}", json={
+        "name": "Ultra Focused Work",
+        "difficulty": 5,
+        "duration": 45,
+        "importance": 5,
+    })
+    assert update_res.status_code == 200
+
+    # Check schedule reflects the revised duration and name at the same placement slot
+    sched = client.get("/schedule").json()
+    scheduled_task = [e for e in sched["schedule"] if e.get("type") == "task"][0]
+    assert scheduled_task["task"] == "Ultra Focused Work"
+    assert scheduled_task["start_time"] == "09:00"
+    assert scheduled_task["end_time"] == "09:45"
+    assert scheduled_task["is_manual"] is True
+
+
 
 

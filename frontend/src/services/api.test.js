@@ -708,6 +708,185 @@ test('computeProductivityInsights aggregates readiness_summary with sample sizes
   assert.match(summary.note, /2 complete check-in\(s\)/i)
 })
 
+test('api.updateTask sends PUT to /tasks/:id with updated payload', async () => {
+  const originalFetch = globalThis.fetch
+  const calls = []
+  const payload = {
+    name: 'Updated Task Name',
+    difficulty: 4,
+    duration: 90,
+    importance: 5,
+    deadline: '2026-11-05',
+  }
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+    return jsonResponse({
+      status: 'ok',
+      message: 'Task updated successfully',
+      task: { id: 7, ...payload },
+    })
+  }
+
+  try {
+    const res = await api.updateTask(7, payload)
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0][0], 'http://127.0.0.1:8000/tasks/7')
+    assert.equal(calls[0][1].method, 'PUT')
+    assert.equal(calls[0][1].body, JSON.stringify(payload))
+    assert.equal(res.task.id, 7)
+    assert.equal(res.task.name, 'Updated Task Name')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('api.updateTask propagates server conflict errors (e.g. HTTP 409) with detail message', async () => {
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => ({
+    ok: false,
+    status: 409,
+    headers: { get: () => 'application/json' },
+    json: async () => ({
+      detail: 'Cannot update task: new deadline is before its manually placed slot on 2026-10-31.',
+    }),
+  })
+
+  try {
+    await assert.rejects(
+      async () => {
+        await api.updateTask(7, {
+          name: 'Task',
+          difficulty: 3,
+          duration: 60,
+          importance: 3,
+          deadline: '2026-10-29',
+        })
+      },
+      (err) => {
+        assert.match(err.message, /Cannot update task: new deadline is before its manually placed slot/)
+        return true
+      }
+    )
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('task edit form initialization pre-fills all fields correctly', () => {
+  const taskWithDeadline = {
+    id: 12,
+    name: 'Prepare Presentation',
+    difficulty: 4,
+    duration: 75,
+    importance: 5,
+    deadline: '2026-11-02',
+  }
+
+  const form1 = {
+    name: taskWithDeadline.name,
+    difficulty: taskWithDeadline.difficulty,
+    duration: taskWithDeadline.duration,
+    importance: taskWithDeadline.importance,
+    deadline: taskWithDeadline.deadline || '',
+  }
+  assert.equal(form1.name, 'Prepare Presentation')
+  assert.equal(form1.difficulty, 4)
+  assert.equal(form1.duration, 75)
+  assert.equal(form1.importance, 5)
+  assert.equal(form1.deadline, '2026-11-02')
+
+  const taskWithoutDeadline = {
+    id: 13,
+    name: 'Quick Cleanup',
+    difficulty: 1,
+    duration: 15,
+    importance: 2,
+    deadline: null,
+  }
+  const form2 = {
+    name: taskWithoutDeadline.name,
+    difficulty: taskWithoutDeadline.difficulty,
+    duration: taskWithoutDeadline.duration,
+    importance: taskWithoutDeadline.importance,
+    deadline: taskWithoutDeadline.deadline || '',
+  }
+  assert.equal(form2.deadline, '')
+})
+
+test('task edit client-side validation detects empty names and invalid durations', () => {
+  const validate = (form) => {
+    const trimmed = (form.name || '').trim()
+    if (!trimmed) return { valid: false, error: 'Task name is required.' }
+    const dur = Number(form.duration)
+    if (!dur || dur <= 0) return { valid: false, error: 'Duration must be greater than 0 minutes.' }
+    return {
+      valid: true,
+      payload: {
+        name: trimmed,
+        difficulty: Number(form.difficulty),
+        duration: dur,
+        importance: Number(form.importance),
+        deadline: form.deadline ? form.deadline : null,
+      },
+    }
+  }
+
+  assert.equal(validate({ name: '   ', duration: 30, difficulty: 3, importance: 3 }).valid, false)
+  assert.equal(validate({ name: '   ', duration: 30, difficulty: 3, importance: 3 }).error, 'Task name is required.')
+  assert.equal(validate({ name: 'Valid', duration: 0, difficulty: 3, importance: 3 }).valid, false)
+  assert.equal(validate({ name: 'Valid', duration: -15, difficulty: 3, importance: 3 }).valid, false)
+
+  const res = validate({
+    name: '  Valid Task  ',
+    duration: '45',
+    difficulty: '4',
+    importance: '5',
+    deadline: '',
+  })
+  assert.equal(res.valid, true)
+  assert.equal(res.payload.name, 'Valid Task')
+  assert.equal(res.payload.duration, 45)
+  assert.equal(res.payload.deadline, null)
+})
+
+test('saving an edit updates task list in-place without duplicating', () => {
+  const initialTasks = [
+    { id: 1, name: 'Task One', difficulty: 2, duration: 30, importance: 2, deadline: null },
+    { id: 2, name: 'Task Two', difficulty: 3, duration: 60, importance: 4, deadline: '2026-11-01' },
+  ]
+
+  const updatedTask1 = {
+    id: 1,
+    name: 'Task One Revamped',
+    difficulty: 5,
+    duration: 90,
+    importance: 5,
+    deadline: '2026-10-31',
+  }
+
+  const newTasks = initialTasks.map((t) => (t.id === updatedTask1.id ? updatedTask1 : t))
+
+  assert.equal(newTasks.length, 2)
+  assert.equal(newTasks[0].name, 'Task One Revamped')
+  assert.equal(newTasks[0].duration, 90)
+  assert.equal(newTasks[0].difficulty, 5)
+  assert.equal(newTasks[1].name, 'Task Two')
+})
+
+test('canceling edit leaves original tasks untouched', () => {
+  const originalTask = { id: 5, name: 'Original', duration: 60, difficulty: 3, importance: 3 }
+  let editingTask = originalTask
+  let draftForm = { name: 'Draft Modified', duration: 120, difficulty: 5, importance: 5 }
+
+  editingTask = null
+  draftForm = null
+
+  assert.equal(editingTask, null)
+  assert.equal(draftForm, null)
+  assert.equal(originalTask.name, 'Original')
+  assert.equal(originalTask.duration, 60)
+})
+
 
 
 

@@ -1244,6 +1244,56 @@ h1 { margin-bottom: 6px; font-size: 31px; line-height: 1.15; font-weight: 640; }
   margin-bottom: 0;
 }
 
+/* Modal Dialog for In-Place Task Editing */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(4, 9, 14, 0.78);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+  padding: 16px;
+}
+
+.modal-card {
+  background: #0d1720;
+  border: 1px solid #253945;
+  border-radius: 12px;
+  width: 100%;
+  max-width: 480px;
+  padding: 24px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6);
+  position: relative;
+  max-height: 90vh;
+  overflow-y: auto;
+}
+
+.modal-actions {
+  display: flex;
+  gap: 12px;
+  margin-top: 18px;
+  align-items: center;
+}
+
+.edit-task-btn {
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--cyan);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 4px;
+  transition: opacity 0.15s ease;
+}
+
+.edit-task-btn:hover {
+  opacity: 0.8;
+  text-decoration: underline;
+}
+
 @media (max-width: 900px) {
   .topbar { gap: 26px; }.topbar nav { gap: 17px; }.dashboard { width: min(100% - 36px, 760px); }
   .readiness-grid, .energy-grid, .setup-grid, .insights-grid { grid-template-columns: 1fr; }.recommendation-panel { min-height: 290px; }

@@ -16,6 +16,15 @@ class Task(BaseModel):
     deadline: dt_date | None = None
 
 
+class UpdateTaskRequest(BaseModel):
+    id: int | None = None
+    name: str = Field(..., min_length=1)
+    difficulty: int = Field(ge=1, le=5)
+    duration: int = Field(gt=0)
+    importance: int = Field(ge=1, le=5)
+    deadline: dt_date | None = None
+
+
 class Energy(BaseModel):
     level: int = Field(ge=1, le=5)
 
