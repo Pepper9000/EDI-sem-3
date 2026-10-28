@@ -20,6 +20,9 @@ def use_temp_sqlite_db(tmp_path, monkeypatch):
     monkeypatch.setenv("DAYPLAN_DB_PATH", str(test_db))
     monkeypatch.setenv("DAYPLAN_TESTING", "1")
     monkeypatch.setenv("DAYPLAN_JWT_SECRET", TEST_SECRET)
+    from services.limiter import limiter
+    limiter.reset()
+    auth.reset_jwt_secret_cache()
     state_module.init_state(test_db)
     token = auth.create_access_token(user_id=db.LEGACY_OWNER_ID, username="legacy_owner", secret=TEST_SECRET)
     client.headers["Authorization"] = f"Bearer {token}"
@@ -27,6 +30,8 @@ def use_temp_sqlite_db(tmp_path, monkeypatch):
         yield
     finally:
         client.headers.pop("Authorization", None)
+        auth.reset_jwt_secret_cache()
+        limiter.reset()
 
 
 def test_energy_round_trip():
@@ -5283,3 +5288,193 @@ def test_two_accounts_end_to_end_isolation(tmp_path):
 
     assert client.get("/settings", headers=headers_a).json()["end_of_day"] == "18:00"
     assert client.get("/settings", headers=headers_b).json()["end_of_day"] == "23:00"
+
+
+def test_rate_limiting_login_enforced():
+    from services.limiter import limiter
+    limiter.reset()
+
+    # The login rate limit is 5/minute.
+    # Attempts 1 through 5 should hit the endpoint and return 401 for bad credentials.
+    for i in range(5):
+        res = client.post(
+            "/auth/login",
+            json={"username": f"nonexistent_user_{i}", "password": "WrongPassword123!"},
+            headers={"Authorization": ""},
+        )
+        assert res.status_code == 401, f"Attempt {i+1} failed with status {res.status_code}"
+        assert res.json()["detail"] == "Invalid username or password"
+
+    # Attempt 6 should be rate-limited with HTTP 429
+    res_limited = client.post(
+        "/auth/login",
+        json={"username": "nonexistent_user_6", "password": "WrongPassword123!"},
+        headers={"Authorization": ""},
+    )
+    assert res_limited.status_code == 429
+    assert res_limited.json()["detail"] == "Too many requests. Please try again later."
+
+    # After reset, rate limit clears and request proceeds again
+    limiter.reset()
+    res_after_reset = client.post(
+        "/auth/login",
+        json={"username": "nonexistent_user_after", "password": "WrongPassword123!"},
+        headers={"Authorization": ""},
+    )
+    assert res_after_reset.status_code == 401
+
+
+def test_rate_limiting_register_enforced():
+    from services.limiter import limiter
+    limiter.reset()
+
+    # Registration limit is 3/minute.
+    for i in range(3):
+        res = client.post(
+            "/auth/register",
+            json={"username": f"ratelimit_user_{i}", "password": "ValidPassword123!"},
+            headers={"Authorization": ""},
+        )
+        assert res.status_code == 200, f"Registration {i+1} failed with status {res.status_code}"
+
+    # 4th registration attempt must be rate-limited with HTTP 429
+    res_limited = client.post(
+        "/auth/register",
+        json={"username": "ratelimit_user_4", "password": "ValidPassword123!"},
+        headers={"Authorization": ""},
+    )
+    assert res_limited.status_code == 429
+    assert res_limited.json()["detail"] == "Too many requests. Please try again later."
+
+    # After reset, registration is allowed again
+    limiter.reset()
+    res_after_reset = client.post(
+        "/auth/register",
+        json={"username": "ratelimit_user_after", "password": "ValidPassword123!"},
+        headers={"Authorization": ""},
+    )
+    assert res_after_reset.status_code == 200
+
+
+def test_dummy_password_verification_invoked(monkeypatch):
+    dummy_calls = []
+    user_password_calls = []
+
+    orig_verify_dummy = auth.verify_dummy_password
+    orig_verify = auth.verify_password
+
+    def fake_verify_dummy(plain_password):
+        dummy_calls.append(plain_password)
+        return orig_verify_dummy(plain_password)
+
+    def fake_verify(plain_password, hashed_password):
+        if hashed_password != auth.get_dummy_password_hash():
+            user_password_calls.append((plain_password, hashed_password))
+        return orig_verify(plain_password, hashed_password)
+
+    monkeypatch.setattr(auth, "verify_dummy_password", fake_verify_dummy)
+    monkeypatch.setattr(auth, "verify_password", fake_verify)
+
+    test_db = state_module.get_active_db_path()
+
+    # Case 1: Non-existent user
+    res1 = client.post(
+        "/auth/login",
+        json={"username": "non_existent_user_999", "password": "DummyTestPassword123!"},
+        headers={"Authorization": ""},
+    )
+    assert res1.status_code == 401
+    assert res1.json()["detail"] == "Invalid username or password"
+    assert len(dummy_calls) == 1
+    assert dummy_calls[0] == "DummyTestPassword123!"
+    assert len(user_password_calls) == 0
+
+    # Case 2: User exists but has no password (e.g. legacy owner before bootstrap)
+    owner = db.get_user_by_id(1, db_path=test_db)
+    assert owner is not None and owner["hashed_password"] is None
+    dummy_calls.clear()
+    user_password_calls.clear()
+
+    res2 = client.post(
+        "/auth/login",
+        json={"username": "legacy_owner", "password": "SomeAttemptPassword123!"},
+        headers={"Authorization": ""},
+    )
+    assert res2.status_code == 401
+    assert res2.json()["detail"] == "Invalid username or password"
+    assert len(dummy_calls) == 1
+    assert dummy_calls[0] == "SomeAttemptPassword123!"
+    assert len(user_password_calls) == 0
+
+    # Case 3: Real registered user with password -> dummy verification NOT called, real user verification IS called
+    client.post(
+        "/auth/register",
+        json={"username": "real_user_verification", "password": "CorrectPassword123!"},
+        headers={"Authorization": ""},
+    )
+    dummy_calls.clear()
+    user_password_calls.clear()
+
+    res3 = client.post(
+        "/auth/login",
+        json={"username": "real_user_verification", "password": "WrongPassword123!"},
+        headers={"Authorization": ""},
+    )
+    assert res3.status_code == 401
+    assert res3.json()["detail"] == "Invalid username or password"
+    assert len(dummy_calls) == 0
+    assert len(user_password_calls) == 1
+
+
+def test_jwt_secret_production_fail_closed(monkeypatch):
+    monkeypatch.setenv("DAYPLAN_ENV", "production")
+    monkeypatch.delenv("DAYPLAN_JWT_SECRET", raising=False)
+    auth.reset_jwt_secret_cache()
+
+    # 1. Missing secret in production raises RuntimeError
+    with pytest.raises(RuntimeError, match="DAYPLAN_JWT_SECRET environment variable to be set"):
+        auth.get_jwt_secret()
+
+    # 2. Secret too short (< 32 chars) in production raises ValueError
+    monkeypatch.setenv("DAYPLAN_JWT_SECRET", "short_secret_123")
+    auth.reset_jwt_secret_cache()
+    with pytest.raises(ValueError, match="at least 32 characters long"):
+        auth.get_jwt_secret()
+
+    # 3. Secret lacking character variety in production raises ValueError
+    monkeypatch.setenv("DAYPLAN_JWT_SECRET", "a" * 32)
+    auth.reset_jwt_secret_cache()
+    with pytest.raises(ValueError, match="sufficient character variety"):
+        auth.get_jwt_secret()
+
+    # 4. Valid production secret succeeds
+    valid_prod_secret = "a" * 20 + "B" * 10 + "1" * 10 + "!#$%"
+    monkeypatch.setenv("DAYPLAN_JWT_SECRET", valid_prod_secret)
+    auth.reset_jwt_secret_cache()
+    secret = auth.get_jwt_secret()
+    assert secret == valid_prod_secret
+
+
+def test_jwt_secret_caching_and_persistence(tmp_path, monkeypatch):
+    temp_db_path = tmp_path / "db_store" / "dayplan.db"
+    temp_secret_file = tmp_path / "db_store" / ".jwt_secret"
+
+    monkeypatch.setenv("DAYPLAN_DB_PATH", str(temp_db_path))
+    monkeypatch.delenv("DAYPLAN_ENV", raising=False)
+    monkeypatch.delenv("DAYPLAN_JWT_SECRET", raising=False)
+    auth.reset_jwt_secret_cache()
+
+    # 1. First retrieval generates and caches secret
+    secret1 = auth.get_jwt_secret()
+    assert len(secret1) >= 32
+    assert temp_secret_file.exists()
+
+    # 2. Modifying the file on disk without clearing cache still returns the cached secret
+    temp_secret_file.write_text("modified_on_disk_secret_32_characters_long_variety!", encoding="utf-8")
+    assert auth.get_jwt_secret() == secret1
+
+    # 3. After resetting the cache, it re-reads from disk
+    auth.reset_jwt_secret_cache()
+    secret2 = auth.get_jwt_secret()
+    assert secret2 == "modified_on_disk_secret_32_characters_long_variety!"
+    assert secret2 != secret1

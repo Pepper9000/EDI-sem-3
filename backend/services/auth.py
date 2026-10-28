@@ -17,6 +17,14 @@ MIN_PASSWORD_LENGTH = 12
 MAX_PASSWORD_LENGTH = 128
 MIN_USERNAME_LENGTH = 3
 MAX_USERNAME_LENGTH = 50
+MIN_SECRET_LENGTH = 32
+
+# Runtime dummy hash generated using disposable random data.
+# Shares exact Argon2id parameters (m, t, p) as legitimate hashes for constant-time dummy verification.
+_DUMMY_PASSWORD_HASH = password_hash.hash(secrets.token_hex(32))
+
+# In-memory cache for loaded JWT secret to avoid disk reads on every authenticated request.
+_CACHED_JWT_SECRET: str | None = None
 
 
 def hash_password(password: str) -> str:
@@ -32,11 +40,63 @@ def verify_password(plain_password: str, hashed_password: str | None) -> bool:
         return False
 
 
-def get_jwt_secret(secret_file_path: Path | None = None) -> str:
-    env_secret = os.getenv("DAYPLAN_JWT_SECRET")
-    if env_secret and env_secret.strip():
-        return env_secret.strip()
+def get_dummy_password_hash() -> str:
+    """Return runtime-initialized dummy hash for constant-time comparisons."""
+    return _DUMMY_PASSWORD_HASH
 
+
+def verify_dummy_password(plain_password: str) -> bool:
+    """Perform a dummy verification against an unmatchable hash to normalize response timing."""
+    return verify_password(plain_password, _DUMMY_PASSWORD_HASH)
+
+
+def reset_jwt_secret_cache() -> None:
+    """Clear the cached JWT secret (used for tests and configuration changes)."""
+    global _CACHED_JWT_SECRET
+    _CACHED_JWT_SECRET = None
+
+
+def validate_secret_strength(secret: str) -> None:
+    """Validate that the secret meets cryptographic requirements for HS256."""
+    cleaned = (secret or "").strip()
+    if len(cleaned) < MIN_SECRET_LENGTH:
+        raise ValueError(
+            f"JWT secret must be at least {MIN_SECRET_LENGTH} characters long for secure HS256 signing."
+        )
+    if len(set(cleaned)) < 4:
+        raise ValueError("JWT secret must have sufficient character variety (not trivial repetition).")
+
+
+def get_jwt_secret(secret_file_path: Path | None = None) -> str:
+    global _CACHED_JWT_SECRET
+    if _CACHED_JWT_SECRET is not None and secret_file_path is None:
+        return _CACHED_JWT_SECRET
+
+    is_production = os.getenv("DAYPLAN_ENV", "").strip().lower() == "production"
+    env_secret = os.getenv("DAYPLAN_JWT_SECRET")
+
+    # In production, require DAYPLAN_JWT_SECRET; refuse fallback to files or generated keys
+    if is_production:
+        if not env_secret or not env_secret.strip():
+            raise RuntimeError(
+                "CRITICAL: DAYPLAN_ENV=production requires DAYPLAN_JWT_SECRET environment variable to be set. "
+                "Refusing to start without a production JWT secret."
+            )
+        clean_secret = env_secret.strip()
+        validate_secret_strength(clean_secret)
+        if secret_file_path is None:
+            _CACHED_JWT_SECRET = clean_secret
+        return clean_secret
+
+    # Non-production: check environment variable first
+    if env_secret and env_secret.strip():
+        clean_secret = env_secret.strip()
+        validate_secret_strength(clean_secret)
+        if secret_file_path is None:
+            _CACHED_JWT_SECRET = clean_secret
+        return clean_secret
+
+    # Non-production: local persistent secret file
     if secret_file_path is None:
         db_path = db.get_default_db_path()
         secret_file_path = db_path.parent / ".jwt_secret"
@@ -45,13 +105,20 @@ def get_jwt_secret(secret_file_path: Path | None = None) -> str:
     if secret_file_path.is_file():
         try:
             with open(secret_file_path, "r", encoding="utf-8") as f:
-                secret = f.read().strip()
-                if secret:
-                    return secret
+                content = f.read().strip()
+                if content:
+                    validate_secret_strength(content)
+                    if secret_file_path == (db.get_default_db_path().parent / ".jwt_secret").resolve():
+                        _CACHED_JWT_SECRET = content
+                    return content
+        except ValueError:
+            raise
         except Exception:
             pass
 
+    # Generate new random 32-byte secret (43 URL-safe characters, >256 bits entropy)
     secret = secrets.token_urlsafe(32)
+    validate_secret_strength(secret)
     secret_file_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
@@ -63,6 +130,8 @@ def get_jwt_secret(secret_file_path: Path | None = None) -> str:
         with open(secret_file_path, "w", encoding="utf-8") as f:
             f.write(secret)
 
+    if secret_file_path == (db.get_default_db_path().parent / ".jwt_secret").resolve():
+        _CACHED_JWT_SECRET = secret
     return secret
 
 

@@ -1850,3 +1850,51 @@ test('logout clears session and resets active user context', () => {
 
   globalThis.sessionStorage = originalSessionStorage
 })
+
+test('on 429 response: throws rate-limit error and preserves session token', async () => {
+  const store = new Map()
+  const originalSessionStorage = globalThis.sessionStorage
+  const originalFetch = globalThis.fetch
+  let authErrorTriggered = false
+
+  globalThis.sessionStorage = {
+    getItem: (key) => store.get(key) || null,
+    setItem: (key, val) => store.set(key, String(val)),
+    removeItem: (key) => store.delete(key),
+  }
+
+  setOnAuthError(() => {
+    authErrorTriggered = true
+  })
+
+  setToken('valid-existing-session-token')
+
+  globalThis.fetch = async () => ({
+    ok: false,
+    status: 429,
+    headers: { get: () => 'application/json' },
+    json: async () => ({ detail: 'Too many requests. Please try again later.' }),
+  })
+
+  try {
+    await assert.rejects(
+      async () => {
+        await api.login('user', 'pass')
+      },
+      (err) => {
+        assert.equal(err.message, 'Too many requests. Please try again later.')
+        return true
+      }
+    )
+
+    // Verify token was NOT wiped (unlike on 401)
+    assert.equal(getToken(), 'valid-existing-session-token')
+    // Verify auth error callback was NOT invoked
+    assert.equal(authErrorTriggered, false)
+  } finally {
+    globalThis.sessionStorage = originalSessionStorage
+    globalThis.fetch = originalFetch
+    setOnAuthError(null)
+    clearToken()
+  }
+})

@@ -13,10 +13,19 @@ from routes.feedback import router as feedback_router
 from routes.readiness import router as readiness_router
 from routes.settings import router as settings_router
 from routes.tasks import router as tasks_router
+from services import auth
+from services.limiter import limiter, rate_limit_exceeded_handler
 from services.scheduler import generate_schedule_payload
 from services.state import UserState, get_user_state
+from slowapi.errors import RateLimitExceeded
 
 app = FastAPI(title="Chronos", version="1.0.0")
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
+
+# Enforce fail-closed secret validation on startup when in production
+if os.getenv("DAYPLAN_ENV", "").strip().lower() == "production":
+    auth.get_jwt_secret()
 
 allowed_origins_env = os.getenv("DAYPLAN_ALLOWED_ORIGINS")
 if allowed_origins_env:

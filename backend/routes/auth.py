@@ -1,10 +1,11 @@
 import sqlite3
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
 from services import auth, db
+from services.limiter import limiter
 from services.state import get_active_db_path, get_current_user
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -35,9 +36,10 @@ class TokenResponse(BaseModel):
 
 
 @router.post("/register", response_model=TokenResponse)
-def register(request: RegisterRequest):
-    clean_username = auth.validate_username_policy(request.username)
-    auth.validate_password_policy(request.password)
+@limiter.limit("3/minute")
+def register(request: Request, body: RegisterRequest):
+    clean_username = auth.validate_username_policy(body.username)
+    auth.validate_password_policy(body.password)
 
     active_db = get_active_db_path()
     db.init_db(active_db)
@@ -50,8 +52,8 @@ def register(request: RegisterRequest):
             detail="Username is already taken",
         )
 
-    clean_email = request.email.strip() if request.email else None
-    hashed = auth.hash_password(request.password)
+    clean_email = body.email.strip() if body.email else None
+    hashed = auth.hash_password(body.password)
 
     try:
         user_id = db.create_user(
@@ -87,9 +89,10 @@ def register(request: RegisterRequest):
 
 
 @router.post("/login", response_model=TokenResponse)
-def login(request: LoginRequest):
-    username = (request.username or "").strip()
-    password = request.password or ""
+@limiter.limit("5/minute")
+def login(request: Request, body: LoginRequest):
+    username = (body.username or "").strip()
+    password = body.password or ""
 
     if not username or not password:
         raise HTTPException(
@@ -102,8 +105,17 @@ def login(request: LoginRequest):
     db.init_db(active_db)
     user = db.get_user_by_username(username, db_path=active_db)
 
-    # Generic authentication error to avoid username enumeration
-    if not user or not user.get("hashed_password") or not auth.verify_password(password, user["hashed_password"]):
+    # If user does not exist or has no password set (e.g. unclaimed legacy owner),
+    # execute dummy password verification to ensure identical response timing.
+    if not user or not user.get("hashed_password"):
+        auth.verify_dummy_password(password)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid username or password",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    if not auth.verify_password(password, user["hashed_password"]):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid username or password",
