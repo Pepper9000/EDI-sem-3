@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { api } from './api.js'
-import { computeProductivityInsights } from './insights.js'
+import { computeProductivityInsights, calculateReadiness } from './insights.js'
 
 const jsonResponse = (payload) => ({
   ok: true,
@@ -594,6 +594,118 @@ test('api.getProductivityInsights sends GET to /productivity-insights', async ()
   } finally {
     globalThis.fetch = originalFetch
   }
+})
+
+test('api.getReadiness sends GET to /readiness with or without date', async () => {
+  const originalFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+    return jsonResponse({ status: 'ok', has_checkin: true, readiness: { score: 85, level: 'high' } })
+  }
+
+  try {
+    const res = await api.getReadiness()
+    assert.equal(res.status, 'ok')
+    assert.equal(calls[0][0], 'http://127.0.0.1:8000/readiness')
+
+    await api.getReadiness('2026-10-19')
+    assert.equal(calls[1][0], 'http://127.0.0.1:8000/readiness?date=2026-10-19')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('api.saveReadiness sends POST to /readiness with payload', async () => {
+  const originalFetch = globalThis.fetch
+  const calls = []
+  const payload = {
+    date: '2026-10-18',
+    energy: 4,
+    sleep_hours: 7.5,
+    sleep_quality: 4,
+  }
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+    return jsonResponse({ status: 'ok', message: 'Readiness check-in recorded', readiness: { score: 85 } })
+  }
+
+  try {
+    const res = await api.saveReadiness(payload)
+    assert.equal(res.status, 'ok')
+    assert.equal(calls[0][0], 'http://127.0.0.1:8000/readiness')
+    assert.equal(calls[0][1].method, 'POST')
+    assert.equal(calls[0][1].body, JSON.stringify(payload))
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('calculateReadiness calculates score and weights correctly for complete check-in', () => {
+  // Optimal sleep (8.0h -> 100), high energy (5 -> 100), high quality (5 -> 100)
+  const high = calculateReadiness(5, 8.0, 5)
+  assert.equal(high.score, 100)
+  assert.equal(high.level, 'high')
+  assert.equal(high.is_complete, true)
+  assert.equal(high.components.energy.weight, 0.40)
+  assert.equal(high.components.sleep_hours.weight, 0.35)
+  assert.equal(high.components.sleep_quality.weight, 0.25)
+  assert.match(high.limitation_note, /heuristic.*not a medical measurement/i)
+
+  // Poor sleep (<5h), low energy, low quality
+  const low = calculateReadiness(1, 3.0, 1)
+  assert.ok(low.score < 40)
+  assert.equal(low.level, 'low')
+  assert.equal(low.is_complete, true)
+
+  // Moderate
+  const mod = calculateReadiness(3, 6.5, 3)
+  assert.ok(mod.score >= 40 && mod.score < 70)
+  assert.equal(mod.level, 'moderate')
+})
+
+test('calculateReadiness handles partial inputs and normalizes weights without throwing', () => {
+  // Energy only
+  const energyOnly = calculateReadiness(4, null, null)
+  assert.equal(energyOnly.score, 75)
+  assert.equal(energyOnly.is_complete, false)
+  assert.deepEqual(energyOnly.available_inputs, ['energy'])
+  assert.ok(energyOnly.missing_inputs.includes('sleep_hours'))
+  assert.ok(energyOnly.missing_inputs.includes('sleep_quality'))
+  assert.equal(energyOnly.components.energy.weight, 1.0)
+
+  // Energy + Sleep Hours only (missing sleep quality)
+  const partial = calculateReadiness(3, 7.5, null)
+  assert.equal(partial.is_complete, false)
+  assert.deepEqual(partial.available_inputs, ['energy', 'sleep_hours'])
+  assert.ok(partial.missing_inputs.includes('sleep_quality'))
+  assert.equal(partial.components.energy.weight, 0.55)
+  assert.equal(partial.components.sleep_hours.weight, 0.45)
+
+  // Empty inputs
+  const empty = calculateReadiness(null, null, null)
+  assert.equal(empty.score, null)
+  assert.equal(empty.level, 'unknown')
+  assert.equal(empty.is_complete, false)
+})
+
+test('computeProductivityInsights aggregates readiness_summary with sample sizes', () => {
+  const checkins = [
+    { date: '2026-10-18', energy: 4, sleep_hours: 7.5, sleep_quality: 4 },
+    { date: '2026-10-17', energy: 2, sleep_hours: 5.0, sleep_quality: 2 },
+    { date: '2026-10-16', energy: 3, sleep_hours: null, sleep_quality: null }, // energy-only
+  ]
+
+  const insights = computeProductivityInsights([], checkins)
+  const summary = insights.readiness_summary
+  assert.equal(summary.checkins_recorded, 3)
+  assert.equal(summary.complete_checkins_count, 2)
+  assert.equal(summary.sleep_duration_sample_size, 2)
+  assert.equal(summary.avg_sleep_hours, 6.3) // (7.5 + 5.0) / 2 = 6.25 -> 6.3
+  assert.equal(summary.sleep_quality_sample_size, 2)
+  assert.equal(summary.avg_sleep_quality, 3.0)
+  assert.ok(summary.avg_readiness_score != null)
+  assert.match(summary.note, /2 complete check-in\(s\)/i)
 })
 
 

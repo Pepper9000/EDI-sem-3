@@ -1,8 +1,37 @@
 from typing import Any
 from models.schemas import Feedback
+from services.readiness import calculate_readiness
 
 
-def calculate_productivity_insights(feedback_list: list[Feedback]) -> dict[str, Any]:
+def calculate_productivity_insights(
+    feedback_list: list[Feedback],
+    checkins: list[Any] | None = None,
+) -> dict[str, Any]:
+    if checkins is None:
+        from services import state as state_module
+        checkins = list(state_module.daily_checkins.values())
+
+    dur_checkins = [c for c in checkins if getattr(c, "sleep_hours", None) is not None]
+    qual_checkins = [c for c in checkins if getattr(c, "sleep_quality", None) is not None]
+    complete_checkins_count = sum(
+        1 for c in checkins
+        if getattr(c, "sleep_hours", None) is not None and getattr(c, "sleep_quality", None) is not None
+    )
+    scores = [
+        calculate_readiness(c.energy, c.sleep_hours, c.sleep_quality)["score"]
+        for c in checkins
+        if getattr(c, "energy", None) is not None
+    ]
+    readiness_summary = {
+        "checkins_recorded": len(checkins),
+        "complete_checkins_count": complete_checkins_count,
+        "sleep_duration_sample_size": len(dur_checkins),
+        "avg_sleep_hours": round(sum(c.sleep_hours for c in dur_checkins) / len(dur_checkins), 1) if dur_checkins else None,
+        "sleep_quality_sample_size": len(qual_checkins),
+        "avg_sleep_quality": round(sum(c.sleep_quality for c in qual_checkins) / len(qual_checkins), 1) if qual_checkins else None,
+        "avg_readiness_score": round(sum(scores) / len(scores), 1) if scores else None,
+    }
+
     total_outcomes = len(feedback_list)
 
     if total_outcomes == 0:
@@ -27,11 +56,13 @@ def calculate_productivity_insights(feedback_list: list[Feedback]) -> dict[str, 
             },
             "by_energy": [],
             "by_difficulty": [],
+            "readiness_summary": readiness_summary,
             "data_status": "no_data",
             "sample_size_adequate": False,
             "summary": "No task outcomes recorded yet. Complete check-ins to view productivity insights.",
             "cautionary_note": "Observational correlation does not establish causation. Task outcomes depend on interruptions, personal pacing, and estimation error as well as scheduling.",
         }
+
 
     completed_records = [
         f for f in feedback_list
@@ -153,8 +184,10 @@ def calculate_productivity_insights(feedback_list: list[Feedback]) -> dict[str, 
         "compatibility_comparison": compatibility_comparison,
         "by_energy": by_energy,
         "by_difficulty": by_difficulty,
+        "readiness_summary": readiness_summary,
         "data_status": data_status,
         "sample_size_adequate": sample_size_adequate,
         "summary": summary,
         "cautionary_note": "Observational correlation does not establish causation. Task outcomes depend on interruptions, personal pacing, and estimation error as well as scheduling.",
     }
+

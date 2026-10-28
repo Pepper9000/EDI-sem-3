@@ -2,6 +2,7 @@ from datetime import date, timedelta
 
 from ml.personalization import train_model
 from services import state as state_module
+from services.readiness import calculate_readiness
 
 
 def validate_task_reschedule(
@@ -95,6 +96,8 @@ def build_task_explanation(
     is_model_trained: bool,
     is_today: bool,
     has_busy_avoided: bool = False,
+    readiness_info: dict | None = None,
+    has_sleep_data: bool = False,
 ) -> str:
     if is_manual:
         return f"Manually placed at {start_time} on {target_date}. This placement was chosen manually by you."
@@ -131,15 +134,27 @@ def build_task_explanation(
     else:
         factors.append("the task has standard priority")
 
-    # Energy compatibility factor
-    if abs(task.difficulty - user_energy) <= 1:
-        factors.append(f"your reported energy level of {user_energy}/5 is compatible with its difficulty of {task.difficulty}/5")
-    elif user_energy <= 2 and task.difficulty >= 4:
-        factors.append(f"scheduled to meet deadline and planning constraints despite lower reported energy ({user_energy}/5 vs. difficulty {task.difficulty}/5)")
-    elif user_energy >= 4 and task.difficulty <= 2:
-        factors.append(f"your reported energy level of {user_energy}/5 can accommodate this lighter task (difficulty {task.difficulty}/5)")
+    # Readiness / Energy compatibility factor
+    if has_sleep_data and readiness_info and readiness_info.get("score") is not None:
+        r_score = readiness_info["score"]
+        r_level = readiness_info["level"]
+        if r_score >= 70 and task.difficulty >= 4:
+            factors.append(f"your readiness score of {r_score}/100 ({r_level}) is well-suited for its difficulty of {task.difficulty}/5")
+        elif r_score < 40 and task.difficulty >= 4:
+            factors.append(f"scheduled to meet deadline and planning constraints despite lower readiness (score {r_score}/100 vs. difficulty {task.difficulty}/5)")
+        elif r_score < 40 and task.difficulty <= 2:
+            factors.append(f"your readiness score of {r_score}/100 ({r_level}) can accommodate this lighter task (difficulty {task.difficulty}/5)")
+        else:
+            factors.append(f"your readiness score of {r_score}/100 ({r_level}) aligns with its difficulty of {task.difficulty}/5")
     else:
-        factors.append(f"your reported energy level of {user_energy}/5 aligns with its difficulty of {task.difficulty}/5")
+        if abs(task.difficulty - user_energy) <= 1:
+            factors.append(f"your reported energy level of {user_energy}/5 is compatible with its difficulty of {task.difficulty}/5")
+        elif user_energy <= 2 and task.difficulty >= 4:
+            factors.append(f"scheduled to meet deadline and planning constraints despite lower reported energy ({user_energy}/5 vs. difficulty {task.difficulty}/5)")
+        elif user_energy >= 4 and task.difficulty <= 2:
+            factors.append(f"your reported energy level of {user_energy}/5 can accommodate this lighter task (difficulty {task.difficulty}/5)")
+        else:
+            factors.append(f"your reported energy level of {user_energy}/5 aligns with its difficulty of {task.difficulty}/5")
 
     explanation = ", and ".join([", ".join(factors[:-1]), factors[-1]]) if len(factors) > 1 else factors[0]
     explanation += "."
@@ -169,6 +184,24 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
         except ValueError:
             target_date = planning_start
 
+    today_checkin = state_module.get_checkin_for_date(planning_start)
+    if today_checkin:
+        today_readiness = calculate_readiness(
+            energy=today_checkin.energy,
+            sleep_hours=today_checkin.sleep_hours,
+            sleep_quality=today_checkin.sleep_quality,
+        )
+    else:
+        today_readiness = calculate_readiness(
+            energy=user_energy,
+            sleep_hours=None,
+            sleep_quality=None,
+        )
+    has_sleep_data = today_checkin is not None and (
+        today_checkin.sleep_hours is not None or today_checkin.sleep_quality is not None
+    )
+    today_readiness_score = today_readiness["score"]
+
     # If no availability windows exist at all in the system
     if not state_module.availability_windows:
         unscheduled_tasks = [{
@@ -192,6 +225,7 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
                 "short_date": d.strftime("%b %d"),
                 "is_today": d == planning_start,
                 "readiness": "known" if d == planning_start else "unknown",
+                "readiness_score": today_readiness_score if d == planning_start else None,
                 "available_minutes": 0,
                 "scheduled_minutes": 0,
                 "unused_minutes": 0,
@@ -220,6 +254,8 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
             "wearable_energy": state_module.wearable_energy() if is_target_today else None,
             "effective_energy": effective_energy if is_target_today else None,
             "readiness": "known" if is_target_today else "unknown",
+            "readiness_score": today_readiness_score if is_target_today else None,
+            "readiness_details": today_readiness if is_target_today else None,
             "current_energy": state_module.current_energy,
             "end_of_day": state_module.end_of_day,
             "available_minutes": 0,
@@ -240,6 +276,7 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
     is_model_trained = model is not None
     scored_tasks = []
 
+
     for task in state_module.tasks:
         if is_model_trained:
             probability = model.predict_proba([[effective_energy, task.difficulty, task.duration]])[0][1]
@@ -249,22 +286,28 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
         urgency = state_module.urgency_score(task, planning_start)
         energy_fit = state_module.energy_fit_score(task, user_energy)
 
-        # Energy-difficulty alignment preference
-        if user_energy >= 4:
-            # High energy: prefer demanding tasks
-            energy_bias = (task.difficulty - 3) * 0.75
-        elif user_energy <= 2:
-            # Low energy: prefer less demanding tasks
-            energy_bias = (3 - task.difficulty) * 0.75
+        # Energy / Readiness difficulty alignment preference
+        if has_sleep_data and today_readiness_score is not None:
+            if today_readiness_score >= 70:
+                difficulty_bias = (task.difficulty - 3) * 0.75
+            elif today_readiness_score < 40:
+                difficulty_bias = (3 - task.difficulty) * 0.75
+            else:
+                difficulty_bias = 0.0
         else:
-            energy_bias = 0.0
+            if user_energy >= 4:
+                difficulty_bias = (task.difficulty - 3) * 0.75
+            elif user_energy <= 2:
+                difficulty_bias = (3 - task.difficulty) * 0.75
+            else:
+                difficulty_bias = 0.0
 
         model_term = probability * 0.5 if is_model_trained else 0.0
 
         score = (
             model_term
             + energy_fit * 0.60
-            + energy_bias
+            + difficulty_bias
             + task.importance * 1.5
             + urgency * 2.5
         )
@@ -380,6 +423,8 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
                     is_model_trained=is_model_trained,
                     is_today=is_today,
                     has_busy_avoided=has_busy_avoided,
+                    readiness_info=today_readiness if is_today else None,
+                    has_sleep_data=has_sleep_data if is_today else False,
                 )
 
                 reason = state_module.build_reason_list(
@@ -487,6 +532,8 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
             "short_date": d.strftime("%b %d"),
             "is_today": d == planning_start,
             "readiness": "known" if d == planning_start else "unknown",
+            "readiness_score": today_readiness_score if d == planning_start else None,
+            "readiness_details": today_readiness if d == planning_start else None,
             "available_minutes": available_cap,
             "scheduled_minutes": scheduled_mins,
             "unused_minutes": unused_mins,
@@ -526,6 +573,8 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
         "wearable_energy": state_module.wearable_energy() if is_target_today else None,
         "effective_energy": effective_energy if is_target_today else None,
         "readiness": "known" if is_target_today else "unknown",
+        "readiness_score": today_readiness_score if is_target_today else None,
+        "readiness_details": today_readiness if is_target_today else None,
         "current_energy": state_module.current_energy,
         "end_of_day": state_module.end_of_day,
         "available_minutes": target_day["available_minutes"],

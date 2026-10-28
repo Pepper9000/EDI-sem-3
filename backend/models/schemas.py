@@ -1,7 +1,10 @@
-from datetime import date, time
+from datetime import date as dt_date, time as dt_time
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
+
+date = dt_date
+time = dt_time
 
 
 class Task(BaseModel):
@@ -10,11 +13,18 @@ class Task(BaseModel):
     difficulty: int = Field(ge=1, le=5)
     duration: int = Field(gt=0)
     importance: int = Field(ge=1, le=5)
-    deadline: date | None = None
+    deadline: dt_date | None = None
 
 
 class Energy(BaseModel):
     level: int = Field(ge=1, le=5)
+
+
+class DailyCheckIn(BaseModel):
+    date: dt_date = Field(default_factory=dt_date.today)
+    energy: int = Field(ge=1, le=5)
+    sleep_hours: float | None = Field(default=None, ge=0.0, le=24.0)
+    sleep_quality: int | None = Field(default=None, ge=1, le=5)
 
 
 class Feedback(BaseModel):

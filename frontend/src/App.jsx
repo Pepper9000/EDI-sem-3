@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useState } from 'react'
+import { useEffect, useEffectEvent, useMemo, useState } from 'react'
 import {
   Area,
   AreaChart,
@@ -10,7 +10,7 @@ import {
   YAxis,
 } from 'recharts'
 import { api } from './services/api.js'
-import { computeProductivityInsights } from './services/insights.js'
+import { computeProductivityInsights, calculateReadiness } from './services/insights.js'
 
 const defaultTaskForm = { name: '', difficulty: 3, duration: 60, importance: 3, deadline: '' }
 const pageLoadedAt = new Date()
@@ -120,6 +120,13 @@ function App() {
     actual_duration: '',
   })
   const [insights, setInsights] = useState(null)
+  const [readinessData, setReadinessData] = useState(null)
+  const [readinessForm, setReadinessForm] = useState({
+    date: pageDate,
+    energy: 3,
+    sleep_hours: '',
+    sleep_quality: '',
+  })
   const [selectedTaskDetails, setSelectedTaskDetails] = useState(null)
   const [rescheduleForm, setRescheduleForm] = useState({ date: pageDate, start_time: '09:00' })
   const [draggedTask, setDraggedTask] = useState(null)
@@ -131,10 +138,11 @@ function App() {
   const [statusMessage, setStatusMessage] = useState('Loading seven-day plan…')
 
   const refreshDashboard = async () => {
-    const [taskData, schedule, windows, energy, bio, feedbackData, settingData, insightsData] = await Promise.all([
+    const [taskData, schedule, windows, energy, bio, feedbackData, settingData, insightsData, readinessRes] = await Promise.all([
       api.getTasks(), api.getSchedule(), api.getAvailability(), api.getEnergy(),
       api.getBiologicalState(), api.getFeedback(), api.getSettings(),
       api.getProductivityInsights().catch(() => null),
+      api.getReadiness().catch(() => null),
     ])
     setTasks(taskData)
     setScheduleData(schedule)
@@ -144,7 +152,17 @@ function App() {
     setSettings(settingData)
     setEndOfDayDraft(settingData.end_of_day)
     setInsights(insightsData)
+    setReadinessData(readinessRes)
+    if (readinessRes?.checkin) {
+      setReadinessForm((prev) => ({
+        ...prev,
+        energy: readinessRes.checkin.energy ?? prev.energy,
+        sleep_hours: readinessRes.checkin.sleep_hours !== null && readinessRes.checkin.sleep_hours !== undefined ? String(readinessRes.checkin.sleep_hours) : '',
+        sleep_quality: readinessRes.checkin.sleep_quality !== null && readinessRes.checkin.sleep_quality !== undefined ? String(readinessRes.checkin.sleep_quality) : '',
+      }))
+    }
   }
+
 
   const loadDashboard = useEffectEvent(async () => {
     try {
@@ -256,10 +274,44 @@ function App() {
   const handleEnergySet = async (level) => {
     await runAction('energy', async () => {
       const result = await api.setEnergy(level)
+      setReadinessForm((prev) => ({ ...prev, energy: level }))
       await refreshDashboard()
       setStatusMessage(`Manual energy set to ${result.energy}/5.`)
     })
   }
+
+  const handleReadinessSubmit = async (event) => {
+    event.preventDefault()
+    const sleepHoursVal = readinessForm.sleep_hours !== '' && !Number.isNaN(Number(readinessForm.sleep_hours))
+      ? Number(readinessForm.sleep_hours)
+      : null
+    const sleepQualityVal = readinessForm.sleep_quality !== '' && !Number.isNaN(Number(readinessForm.sleep_quality))
+      ? Number(readinessForm.sleep_quality)
+      : null
+
+    if (sleepHoursVal !== null && (sleepHoursVal < 0 || sleepHoursVal > 24)) {
+      setError('Sleep duration must be between 0 and 24 hours.')
+      return
+    }
+    if (sleepQualityVal !== null && (sleepQualityVal < 1 || sleepQualityVal > 5)) {
+      setError('Sleep quality must be between 1 and 5.')
+      return
+    }
+
+    await runAction('readiness-checkin', async () => {
+      const targetDate = readinessForm.date || pageDate
+      const payload = {
+        date: targetDate,
+        energy: Number(readinessForm.energy) || biologicalState?.manual_energy || 3,
+        sleep_hours: sleepHoursVal,
+        sleep_quality: sleepQualityVal,
+      }
+      const result = await api.saveReadiness(payload)
+      setStatusMessage(result.message)
+      await refreshDashboard()
+    })
+  }
+
 
   const handleEndOfDaySubmit = async (event) => {
     event.preventDefault()
@@ -386,6 +438,21 @@ function App() {
   const skippedFeedback = feedback.filter((entry) => entry.completion_status === 'skipped')
   const partialFeedback = feedback.filter((entry) => entry.completion_status === 'partial')
   const activeInsights = insights || computeProductivityInsights(feedback)
+  const activeReadiness = useMemo(() => {
+    if (!activeIsToday) {
+      return {
+        score: null,
+        level: 'unknown',
+        is_complete: false,
+        available_inputs: [],
+        missing_inputs: ['energy', 'sleep_hours', 'sleep_quality'],
+        components: {},
+        summary: 'Future readiness is unknown; check in on the day.',
+        disclaimer: 'Heuristic estimate based on self-reported inputs. Not a medical or cognitive measurement.',
+      }
+    }
+    return calculateReadiness(readinessForm.energy, readinessForm.sleep_hours, readinessForm.sleep_quality)
+  }, [activeIsToday, readinessForm.energy, readinessForm.sleep_hours, readinessForm.sleep_quality])
   const chartData = Array.from({ length: 24 }, (_, hour) => ({ hour, energy: energyForHour(hour) }))
   const now = pageLoadedAt
   const currentHour = now.getHours() + now.getMinutes() / 60
@@ -655,9 +722,30 @@ function App() {
 
           <section className="kpi-grid" aria-label="Day at a glance">
             <article className="kpi-card">
-              <span className="kpi-label">{activeIsToday ? 'ESTIMATED ENERGY' : 'ESTIMATED ENERGY (TODAY)'}</span>
-              <strong>{activeIsToday ? currentEnergy : '—'}<small>{activeIsToday ? ' / 5' : ' (unknown)'}</small></strong>
-              <span className="kpi-foot">{activeIsToday ? `Manual input ${biologicalState?.manual_energy ?? '—'}/5` : 'Future readiness unknown'}</span>
+              <span className="kpi-label">{activeIsToday ? 'ESTIMATED READINESS' : 'READINESS (TODAY)'}</span>
+              {activeIsToday ? (
+                activeReadiness.score != null ? (
+                  <>
+                    <strong>
+                      {activeReadiness.score}
+                      <small> / 100 ({activeReadiness.level})</small>
+                    </strong>
+                    <span className="kpi-foot">
+                      Energy {readinessForm.energy || 3}/5 · {activeReadiness.is_complete ? 'Complete check-in' : 'Partial (energy-only baseline)'}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <strong>{currentEnergy}<small> / 5</small></strong>
+                    <span className="kpi-foot">Manual energy {biologicalState?.manual_energy ?? '—'}/5</span>
+                  </>
+                )
+              ) : (
+                <>
+                  <strong>—<small> (unknown)</small></strong>
+                  <span className="kpi-foot">Future readiness unknown; check in on the day</span>
+                </>
+              )}
             </article>
             <article className="kpi-card">
               <span className="kpi-label">TASKS SCHEDULED ({selectedDay.short_date || activeDate})</span>
@@ -746,6 +834,193 @@ function App() {
                 </div>
               </div>
             ) : null}
+          </section>
+
+          {/* Daily Readiness Assessment & Persistent Check-In */}
+          <section className="content-grid readiness-grid" id="readiness">
+            {/* Panel 1: Readiness Score & Component Breakdown */}
+            <article className="panel readiness-panel">
+              <div className="panel-heading">
+                <div>
+                  <p className="eyebrow">
+                    READINESS ASSESSMENT · {activeIsToday ? 'TODAY' : selectedDay.short_date || activeDate}
+                  </p>
+                  <h2>{activeIsToday ? 'Today’s readiness score' : `${selectedDay.day_name} readiness`}</h2>
+                </div>
+                <span className={`level-badge level-${activeReadiness.level}`}>
+                  {activeReadiness.level === 'high' ? 'High Readiness' :
+                   activeReadiness.level === 'moderate' ? 'Moderate Readiness' :
+                   activeReadiness.level === 'low' ? 'Low Readiness' : 'Unknown'}
+                </span>
+              </div>
+
+              {activeIsToday ? (
+                <div className="readiness-score-display">
+                  <div className="readiness-big-metric">
+                    <strong>{activeReadiness.score != null ? activeReadiness.score : '—'}</strong>
+                    <span className="metric-denom">/ 100</span>
+                  </div>
+
+                  <div className="readiness-gauge" role="progressbar" aria-valuenow={activeReadiness.score || 0} aria-valuemin="0" aria-valuemax="100">
+                    <div
+                      className={`gauge-fill fill-${activeReadiness.level}`}
+                      style={{ width: `${Math.max(4, Math.min(100, activeReadiness.score || 0))}%` }}
+                    />
+                  </div>
+
+                  <p className="readiness-summary-copy">
+                    {activeReadiness.summary}
+                  </p>
+
+                  <div className="readiness-components-title">Component breakdown & weights:</div>
+                  <div className="readiness-chips-row">
+                    <div className={`readiness-chip ${activeReadiness.components?.energy ? 'present' : 'missing'}`}>
+                      <span className="chip-label">Energy</span>
+                      <strong>{readinessForm.energy || 3}/5</strong>
+                      <span className="chip-sub">
+                        {activeReadiness.is_complete ? '40% weight' : 'Active weight'}
+                      </span>
+                    </div>
+
+                    <div className={`readiness-chip ${activeReadiness.components?.sleep_hours ? 'present' : 'missing'}`}>
+                      <span className="chip-label">Sleep Duration</span>
+                      <strong>
+                        {readinessForm.sleep_hours ? `${readinessForm.sleep_hours} hrs` : 'Missing'}
+                      </strong>
+                      <span className="chip-sub">
+                        {readinessForm.sleep_hours ? (activeReadiness.is_complete ? '35% weight' : 'Active weight') : 'Optional'}
+                      </span>
+                    </div>
+
+                    <div className={`readiness-chip ${activeReadiness.components?.sleep_quality ? 'present' : 'missing'}`}>
+                      <span className="chip-label">Sleep Quality</span>
+                      <strong>
+                        {readinessForm.sleep_quality ? `${readinessForm.sleep_quality}/5` : 'Missing'}
+                      </strong>
+                      <span className="chip-sub">
+                        {readinessForm.sleep_quality ? (activeReadiness.is_complete ? '25% weight' : 'Active weight') : 'Optional'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {!activeReadiness.is_complete ? (
+                    <p className="readiness-partial-note">
+                      Sleep inputs are omitted or partial. Readiness score is computed with available inputs only (energy-only baseline).
+                    </p>
+                  ) : null}
+                </div>
+              ) : (
+                <div className="readiness-unknown-display">
+                  <div className="readiness-big-metric">
+                    <strong>—</strong>
+                    <span className="metric-denom">(unknown)</span>
+                  </div>
+                  <p className="readiness-summary-copy">
+                    Future readiness is unknown; check in on the day.
+                  </p>
+                  <p className="fine-print">
+                    DayPlan does not project sleep or subjective readiness onto future days. Seven-day scheduling for upcoming days uses configured availability, deadlines, and task difficulty.
+                  </p>
+                </div>
+              )}
+
+              <p className="readiness-disclaimer">
+                Heuristic estimate based on self-reported inputs. Not a medical or cognitive measurement.
+              </p>
+            </article>
+
+            {/* Panel 2: Daily Check-In Form */}
+            <article className="panel readiness-form-panel">
+              <div className="panel-heading">
+                <div>
+                  <p className="eyebrow">PERSISTENT CHECK-IN</p>
+                  <h2>Daily readiness check-in</h2>
+                </div>
+                <span className="subtle-pill">{readinessData?.has_checkin ? 'Logged in SQLite' : 'New check-in'}</span>
+              </div>
+
+              <form className="readiness-form form-stack" onSubmit={handleReadinessSubmit}>
+                <label className="field-label">
+                  Check-in date
+                  <input
+                    type="date"
+                    required
+                    value={readinessForm.date}
+                    onChange={(e) => setReadinessForm({ ...readinessForm, date: e.target.value })}
+                  />
+                </label>
+
+                <div className="field-label">
+                  Energy level (1–5) · required
+                  <div className="choice-row" role="group" aria-label="Energy level choice">
+                    {[1, 2, 3, 4, 5].map((lvl) => (
+                      <button
+                        key={lvl}
+                        type="button"
+                        className={`choice-chip ${Number(readinessForm.energy) === lvl ? 'selected' : ''}`}
+                        aria-pressed={Number(readinessForm.energy) === lvl}
+                        onClick={() => {
+                          setReadinessForm({ ...readinessForm, energy: lvl })
+                          if (readinessForm.date === pageDate) {
+                            handleEnergySet(lvl)
+                          }
+                        }}
+                      >
+                        {lvl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="two-fields">
+                  <label className="field-label">
+                    Sleep duration (hours) · optional
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0"
+                      max="24"
+                      placeholder="e.g. 7.5"
+                      value={readinessForm.sleep_hours}
+                      onChange={(e) => setReadinessForm({ ...readinessForm, sleep_hours: e.target.value })}
+                    />
+                    <span className="input-unit">0.0–24.0h</span>
+                  </label>
+
+                  <div className="field-label">
+                    Sleep quality (1–5) · optional
+                    <div className="choice-row quality-choices" role="group" aria-label="Sleep quality choice">
+                      {[1, 2, 3, 4, 5].map((q) => (
+                        <button
+                          key={q}
+                          type="button"
+                          className={`choice-chip ${readinessForm.sleep_quality === String(q) ? 'selected' : ''}`}
+                          aria-pressed={readinessForm.sleep_quality === String(q)}
+                          onClick={() => setReadinessForm({
+                            ...readinessForm,
+                            sleep_quality: readinessForm.sleep_quality === String(q) ? '' : String(q)
+                          })}
+                        >
+                          {q}★
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  className="button button-primary button-wide"
+                  type="submit"
+                  disabled={Boolean(busy)}
+                >
+                  {busy === 'readiness-checkin' ? 'Saving check-in…' : 'Save Daily Check-in'}
+                </button>
+
+                <p className="fine-print">
+                  Saved directly to SQLite. Updates today’s scheduling preferences without violating deadlines, manual placements, or availability constraints.
+                </p>
+              </form>
+            </article>
           </section>
 
           <section className="content-grid energy-grid" id="energy">
@@ -1155,6 +1430,62 @@ function App() {
                       : 'No task check-ins recorded yet.'}
                   </p>
                 )}
+              </div>
+
+              {/* Daily Readiness & Sleep Patterns */}
+              <div className="insight-section-block">
+                <span className="insight-block-title">Daily Readiness & Sleep Patterns</span>
+                {activeInsights.readiness_summary?.checkins_recorded > 0 ? (
+                  <div className="readiness-insight-metrics">
+                    <div className="insight-stat-chip">
+                      <span className="stat-label">Check-ins recorded</span>
+                      <strong>{activeInsights.readiness_summary.checkins_recorded}</strong>
+                      <small>({activeInsights.readiness_summary.complete_checkins_count} complete, N={activeInsights.readiness_summary.checkins_recorded})</small>
+                    </div>
+                    <div className="insight-stat-chip">
+                      <span className="stat-label">Avg. Sleep Duration</span>
+                      <strong>
+                        {activeInsights.readiness_summary.avg_sleep_hours != null
+                          ? `${activeInsights.readiness_summary.avg_sleep_hours}h`
+                          : '—'}
+                      </strong>
+                      <small>
+                        {activeInsights.readiness_summary.sleep_duration_sample_size > 0
+                          ? `(N=${activeInsights.readiness_summary.sleep_duration_sample_size})`
+                          : '(Omitted/optional)'}
+                      </small>
+                    </div>
+                    <div className="insight-stat-chip">
+                      <span className="stat-label">Avg. Sleep Quality</span>
+                      <strong>
+                        {activeInsights.readiness_summary.avg_sleep_quality != null
+                          ? `${activeInsights.readiness_summary.avg_sleep_quality}/5`
+                          : '—'}
+                      </strong>
+                      <small>
+                        {activeInsights.readiness_summary.sleep_quality_sample_size > 0
+                          ? `(N=${activeInsights.readiness_summary.sleep_quality_sample_size})`
+                          : '(Omitted/optional)'}
+                      </small>
+                    </div>
+                    <div className="insight-stat-chip">
+                      <span className="stat-label">Avg. Readiness Score</span>
+                      <strong>
+                        {activeInsights.readiness_summary.avg_readiness_score != null
+                          ? `${activeInsights.readiness_summary.avg_readiness_score}/100`
+                          : '—'}
+                      </strong>
+                      <small>(N={activeInsights.readiness_summary.checkins_recorded})</small>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="insight-block-desc text-muted">
+                    No daily check-ins recorded yet (N=0). Check in with sleep and energy in the Planner to track readiness patterns.
+                  </p>
+                )}
+                {activeInsights.readiness_summary?.note ? (
+                  <p className="readiness-insight-note">{activeInsights.readiness_summary.note}</p>
+                ) : null}
               </div>
 
               <div className="completion-breakdown">

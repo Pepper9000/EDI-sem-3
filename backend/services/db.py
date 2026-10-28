@@ -5,7 +5,7 @@ import sqlite3
 from typing import Any
 from datetime import date
 
-from models.schemas import Availability, Feedback, Task, TimeBlock, WearableData
+from models.schemas import Availability, DailyCheckIn, Feedback, Task, TimeBlock, WearableData
 
 
 def get_default_db_path() -> Path:
@@ -104,6 +104,15 @@ def init_db(db_path: Path | str | None = None) -> None:
                 conn.execute("ALTER TABLE feedback ADD COLUMN actual_duration INTEGER;")
             if "importance" not in columns:
                 conn.execute("ALTER TABLE feedback ADD COLUMN importance INTEGER;")
+
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS readiness_checkins (
+                    date TEXT PRIMARY KEY,
+                    energy INTEGER NOT NULL CHECK(energy BETWEEN 1 AND 5),
+                    sleep_hours REAL CHECK(sleep_hours IS NULL OR (sleep_hours >= 0.0 AND sleep_hours <= 24.0)),
+                    sleep_quality INTEGER CHECK(sleep_quality IS NULL OR (sleep_quality BETWEEN 1 AND 5))
+                );
+            """)
     finally:
         conn.close()
 
@@ -209,6 +218,18 @@ def load_all(db_path: Path | str | None = None) -> dict[str, Any]:
 
         next_task_id = max((t.id for t in tasks if t.id is not None), default=0) + 1
 
+        # Load readiness_checkins
+        cursor = conn.execute("SELECT date, energy, sleep_hours, sleep_quality FROM readiness_checkins ORDER BY date")
+        daily_checkins: dict[date, DailyCheckIn] = {}
+        for row in cursor.fetchall():
+            d = date.fromisoformat(row["date"])
+            daily_checkins[d] = DailyCheckIn(
+                date=d,
+                energy=row["energy"],
+                sleep_hours=row["sleep_hours"],
+                sleep_quality=row["sleep_quality"],
+            )
+
         return {
             "tasks": tasks,
             "manual_placements": manual_placements,
@@ -216,6 +237,7 @@ def load_all(db_path: Path | str | None = None) -> dict[str, Any]:
             "time_blocks": time_blocks,
             "settings": parsed_settings,
             "feedback": feedback,
+            "daily_checkins": daily_checkins,
             "next_task_id": next_task_id,
         }
     finally:
@@ -454,3 +476,76 @@ def clear_feedback(db_path: Path | str | None = None) -> None:
             conn.execute("DELETE FROM feedback")
     finally:
         conn.close()
+
+
+def save_daily_checkin(checkin: DailyCheckIn, db_path: Path | str | None = None) -> None:
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO readiness_checkins (date, energy, sleep_hours, sleep_quality)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(date) DO UPDATE SET
+                    energy=excluded.energy,
+                    sleep_hours=excluded.sleep_hours,
+                    sleep_quality=excluded.sleep_quality
+                """,
+                (
+                    str(checkin.date),
+                    checkin.energy,
+                    checkin.sleep_hours,
+                    checkin.sleep_quality,
+                ),
+            )
+    finally:
+        conn.close()
+
+
+def get_daily_checkin(checkin_date: date, db_path: Path | str | None = None) -> DailyCheckIn | None:
+    conn = get_connection(db_path)
+    try:
+        cursor = conn.execute(
+            "SELECT date, energy, sleep_hours, sleep_quality FROM readiness_checkins WHERE date = ?",
+            (str(checkin_date),),
+        )
+        row = cursor.fetchone()
+        if row is None:
+            return None
+        return DailyCheckIn(
+            date=date.fromisoformat(row["date"]),
+            energy=row["energy"],
+            sleep_hours=row["sleep_hours"],
+            sleep_quality=row["sleep_quality"],
+        )
+    finally:
+        conn.close()
+
+
+def get_all_daily_checkins(db_path: Path | str | None = None) -> list[DailyCheckIn]:
+    conn = get_connection(db_path)
+    try:
+        cursor = conn.execute(
+            "SELECT date, energy, sleep_hours, sleep_quality FROM readiness_checkins ORDER BY date"
+        )
+        return [
+            DailyCheckIn(
+                date=date.fromisoformat(row["date"]),
+                energy=row["energy"],
+                sleep_hours=row["sleep_hours"],
+                sleep_quality=row["sleep_quality"],
+            )
+            for row in cursor.fetchall()
+        ]
+    finally:
+        conn.close()
+
+
+def clear_daily_checkins(db_path: Path | str | None = None) -> None:
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            conn.execute("DELETE FROM readiness_checkins")
+    finally:
+        conn.close()
+

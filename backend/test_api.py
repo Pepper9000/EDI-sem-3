@@ -1882,4 +1882,378 @@ def test_feedback_actual_duration_and_importance_persistence():
     assert insights["duration_metrics"]["duration_diff_minutes"] == -10.0
 
 
+def test_readiness_calculation_unit():
+    from services.readiness import calculate_readiness
+
+    # 1. Complete high readiness
+    high = calculate_readiness(energy=5, sleep_hours=8.0, sleep_quality=5)
+    assert high["score"] == 100.0
+    assert high["level"] == "high"
+    assert high["is_complete"] is True
+    assert "disclaimer" in high
+
+    # 2. Complete low readiness
+    low = calculate_readiness(energy=1, sleep_hours=3.0, sleep_quality=1)
+    assert low["score"] < 40.0
+    assert low["level"] == "low"
+    assert low["is_complete"] is True
+
+    # 3. Moderate readiness
+    mod = calculate_readiness(energy=3, sleep_hours=6.5, sleep_quality=3)
+    assert 40.0 <= mod["score"] < 70.0
+    assert mod["level"] == "moderate"
+
+    # 4. Partial inputs: energy only
+    energy_only = calculate_readiness(energy=4, sleep_hours=None, sleep_quality=None)
+    assert energy_only["score"] == 75.0
+    assert energy_only["is_complete"] is False
+    assert "energy" in energy_only["available_inputs"]
+    assert "sleep_hours" in energy_only["missing_inputs"]
+    assert "sleep_quality" in energy_only["missing_inputs"]
+
+    # 5. Empty inputs
+    empty = calculate_readiness(energy=None, sleep_hours=None, sleep_quality=None)
+    assert empty["score"] is None
+    assert empty["level"] == "unknown"
+
+
+def test_readiness_post_and_get():
+    today = date.today()
+    payload = {
+        "date": today.isoformat(),
+        "energy": 4,
+        "sleep_hours": 7.5,
+        "sleep_quality": 4,
+    }
+    post_res = client.post("/readiness", json=payload)
+    assert post_res.status_code == 200
+    data = post_res.json()
+    assert data["status"] == "ok"
+    assert data["readiness"]["level"] == "high"
+    assert data["readiness"]["score"] >= 70.0
+    assert data["readiness"]["is_complete"] is True
+
+    # GET today's readiness
+    get_res = client.get("/readiness")
+    assert get_res.status_code == 200
+    get_data = get_res.json()
+    assert get_data["has_checkin"] is True
+    assert get_data["checkin"]["energy"] == 4
+    assert get_data["checkin"]["sleep_hours"] == 7.5
+    assert get_data["checkin"]["sleep_quality"] == 4
+    assert get_data["readiness"]["score"] == data["readiness"]["score"]
+
+    # GET by specific date parameter
+    get_date_res = client.get(f"/readiness?date={today.isoformat()}")
+    assert get_date_res.status_code == 200
+    assert get_date_res.json()["date"] == today.isoformat()
+
+
+def test_readiness_sqlite_persistence_and_reload():
+    today = date.today()
+    post_res = client.post("/readiness", json={
+        "date": today.isoformat(),
+        "energy": 5,
+        "sleep_hours": 8.0,
+        "sleep_quality": 4,
+    })
+    assert post_res.status_code == 200
+    orig_score = post_res.json()["readiness"]["score"]
+
+    # Reinitialize state from SQLite database
+    db_path = state_module.active_db_path
+    assert db_path is not None
+    state_module.init_state(db_path)
+
+    # Verify checkin is restored
+    get_res = client.get("/readiness")
+    assert get_res.status_code == 200
+    data = get_res.json()
+    assert data["has_checkin"] is True
+    assert data["checkin"]["energy"] == 5
+    assert data["checkin"]["sleep_hours"] == 8.0
+    assert data["checkin"]["sleep_quality"] == 4
+    assert data["readiness"]["score"] == orig_score
+
+
+def test_readiness_upsert_no_duplicate_records():
+    today = date.today()
+    # First save
+    client.post("/readiness", json={
+        "date": today.isoformat(),
+        "energy": 3,
+        "sleep_hours": 6.0,
+        "sleep_quality": 3,
+    })
+    # Second save on same date (upsert)
+    client.post("/readiness", json={
+        "date": today.isoformat(),
+        "energy": 4,
+        "sleep_hours": 7.5,
+        "sleep_quality": 4,
+    })
+
+    # History should contain only ONE record for today
+    history_res = client.get("/readiness/history")
+    assert history_res.status_code == 200
+    records = history_res.json()["checkins"]
+    today_records = [r for r in records if r["date"] == today.isoformat()]
+    assert len(today_records) == 1
+    assert today_records[0]["energy"] == 4
+    assert today_records[0]["sleep_hours"] == 7.5
+    assert today_records[0]["sleep_quality"] == 4
+
+
+def test_readiness_input_validation():
+    today = date.today()
+
+    # Reject sleep_hours > 24
+    res = client.post("/readiness", json={
+        "date": today.isoformat(),
+        "energy": 3,
+        "sleep_hours": 24.5,
+    })
+    assert res.status_code == 422
+
+    # Reject sleep_hours < 0
+    res = client.post("/readiness", json={
+        "date": today.isoformat(),
+        "energy": 3,
+        "sleep_hours": -1.0,
+    })
+    assert res.status_code == 422
+
+    # Reject sleep_quality > 5
+    res = client.post("/readiness", json={
+        "date": today.isoformat(),
+        "energy": 3,
+        "sleep_quality": 6,
+    })
+    assert res.status_code == 422
+
+    # Reject sleep_quality < 1
+    res = client.post("/readiness", json={
+        "date": today.isoformat(),
+        "energy": 3,
+        "sleep_quality": 0,
+    })
+    assert res.status_code == 422
+
+    # Reject energy > 5
+    res = client.post("/readiness", json={
+        "date": today.isoformat(),
+        "energy": 6,
+    })
+    assert res.status_code == 422
+
+    # Reject energy < 1
+    res = client.post("/readiness", json={
+        "date": today.isoformat(),
+        "energy": 0,
+    })
+    assert res.status_code == 422
+
+
+def test_readiness_partial_and_missing_inputs():
+    today = date.today()
+    # Energy only
+    post_res = client.post("/readiness", json={
+        "date": today.isoformat(),
+        "energy": 3,
+    })
+    assert post_res.status_code == 200
+    data = post_res.json()
+    assert data["readiness"]["is_complete"] is False
+    assert "sleep_hours" in data["readiness"]["missing_inputs"]
+    assert "sleep_quality" in data["readiness"]["missing_inputs"]
+    assert data["readiness"]["score"] == 50.0  # (3-1)/4 * 100 = 50.0
+
+    # Ensure scheduler generates energy-only explanation when sleep is missing
+    client.post("/availability", json={
+        "date": today.isoformat(),
+        "start_time": "09:00",
+        "end_time": "12:00",
+    })
+    client.post("/tasks", json={
+        "name": "Standard Task",
+        "difficulty": 3,
+        "duration": 60,
+        "importance": 3,
+    })
+    sched_res = client.get(f"/schedule?date={today.isoformat()}")
+    assert sched_res.status_code == 200
+    today_sched = sched_res.json()["schedule"]
+    tasks_sched = [e for e in today_sched if e["type"] == "task"]
+    assert len(tasks_sched) == 1
+    # Explanations for energy-only should refer to energy, not sleep readiness
+    assert "energy level of 3/5" in tasks_sched[0]["explanation"]
+
+
+def test_readiness_aware_scheduling_high_vs_low():
+    today = date.today()
+
+    # 1. High readiness scenario: energy 5, sleep 8h, quality 5 (score 100)
+    client.delete("/tasks")
+    client.delete("/availability")
+    client.post("/readiness", json={
+        "date": today.isoformat(),
+        "energy": 5,
+        "sleep_hours": 8.0,
+        "sleep_quality": 5,
+    })
+    client.post("/availability", json={
+        "date": today.isoformat(),
+        "start_time": "09:00",
+        "end_time": "10:00",
+    })
+    # Add Demanding task and Light task (both fit 60m slot)
+    client.post("/tasks", json={
+        "name": "Demanding Task",
+        "difficulty": 5,
+        "duration": 60,
+        "importance": 3,
+    })
+    client.post("/tasks", json={
+        "name": "Light Task",
+        "difficulty": 1,
+        "duration": 60,
+        "importance": 3,
+    })
+
+    sched_high = client.get(f"/schedule?date={today.isoformat()}").json()
+    scheduled_tasks = [e for e in sched_high["schedule"] if e["type"] == "task"]
+    assert len(scheduled_tasks) == 1
+    assert scheduled_tasks[0]["task"] == "Demanding Task"
+    assert "readiness score of 100/100" in scheduled_tasks[0]["explanation"]
+
+    # 2. Low readiness scenario: energy 1, sleep 3h, quality 1 (score < 40)
+    client.delete("/tasks")
+    client.delete("/availability")
+    client.post("/readiness", json={
+        "date": today.isoformat(),
+        "energy": 1,
+        "sleep_hours": 3.0,
+        "sleep_quality": 1,
+    })
+    client.post("/availability", json={
+        "date": today.isoformat(),
+        "start_time": "09:00",
+        "end_time": "10:00",
+    })
+    client.post("/tasks", json={
+        "name": "Demanding Task",
+        "difficulty": 5,
+        "duration": 60,
+        "importance": 3,
+    })
+    client.post("/tasks", json={
+        "name": "Light Task",
+        "difficulty": 1,
+        "duration": 60,
+        "importance": 3,
+    })
+
+    sched_low = client.get(f"/schedule?date={today.isoformat()}").json()
+    scheduled_tasks_low = [e for e in sched_low["schedule"] if e["type"] == "task"]
+    assert len(scheduled_tasks_low) == 1
+    assert scheduled_tasks_low[0]["task"] == "Light Task"
+    assert "readiness score of 8/100 (low)" in scheduled_tasks_low[0]["explanation"]
+
+
+def test_readiness_hard_constraints_precedence():
+    today = date.today()
+    # Low readiness
+    client.delete("/tasks")
+    client.delete("/availability")
+    client.post("/readiness", json={
+        "date": today.isoformat(),
+        "energy": 1,
+        "sleep_hours": 3.0,
+        "sleep_quality": 1,
+    })
+    client.post("/availability", json={
+        "date": today.isoformat(),
+        "start_time": "09:00",
+        "end_time": "10:00",
+    })
+    # Demanding task has an URGENT DEADLINE today
+    client.post("/tasks", json={
+        "name": "Urgent Demanding Task",
+        "difficulty": 5,
+        "duration": 60,
+        "importance": 4,
+        "deadline": today.isoformat(),
+    })
+    # Light task has NO deadline
+    client.post("/tasks", json={
+        "name": "Light Non-Urgent Task",
+        "difficulty": 1,
+        "duration": 60,
+        "importance": 2,
+    })
+
+    sched = client.get(f"/schedule?date={today.isoformat()}").json()
+    scheduled_tasks = [e for e in sched["schedule"] if e["type"] == "task"]
+    assert len(scheduled_tasks) == 1
+    # Demanding task MUST be placed because deadline takes precedence over low readiness preference!
+    assert scheduled_tasks[0]["task"] == "Urgent Demanding Task"
+
+
+def test_future_dates_readiness_unknown():
+    today = date.today()
+    tomorrow = today + timedelta(days=1)
+
+    client.delete("/tasks")
+    client.delete("/availability")
+    # Today has check-in
+    client.post("/readiness", json={
+        "date": today.isoformat(),
+        "energy": 5,
+        "sleep_hours": 8.0,
+        "sleep_quality": 5,
+    })
+    # Availability on tomorrow
+    client.post("/availability", json={
+        "date": tomorrow.isoformat(),
+        "start_time": "09:00",
+        "end_time": "11:00",
+    })
+    client.post("/tasks", json={
+        "name": "Future Task",
+        "difficulty": 4,
+        "duration": 60,
+        "importance": 3,
+    })
+
+    full_sched = client.get("/schedule").json()
+    tomorrow_day = next(d for d in full_sched["days"] if d["date"] == tomorrow.isoformat())
+    assert tomorrow_day["readiness_score"] is None
+    assert tomorrow_day["readiness_details"] is None
+
+    tomorrow_tasks = [e for e in tomorrow_day["schedule"] if e["type"] == "task"]
+    assert len(tomorrow_tasks) == 1
+    # Future task explanation does not claim high readiness or optimal biological time
+    assert "readiness is unknown" in tomorrow_tasks[0]["explanation"]
+
+
+def test_productivity_insights_readiness_summary():
+    today = date.today()
+    client.delete("/feedback")
+    client.post("/readiness", json={
+        "date": today.isoformat(),
+        "energy": 4,
+        "sleep_hours": 7.5,
+        "sleep_quality": 4,
+    })
+
+    insights = client.get("/productivity-insights").json()
+    summary = insights["readiness_summary"]
+    assert summary["checkins_recorded"] >= 1
+    assert summary["sleep_duration_sample_size"] >= 1
+    assert summary["avg_sleep_hours"] == 7.5
+    assert summary["avg_sleep_quality"] == 4.0
+    assert summary["avg_readiness_score"] is not None
+
+
+
 

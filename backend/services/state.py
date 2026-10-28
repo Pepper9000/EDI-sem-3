@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from pathlib import Path
 
-from models.schemas import Availability, Feedback, Task, TimeBlock, WearableData
+from models.schemas import Availability, DailyCheckIn, Feedback, Task, TimeBlock, WearableData
 from services import db
 
 
@@ -16,11 +16,13 @@ wearable_data: WearableData | None = None
 next_task_id = 1
 end_of_day = "22:00"
 manual_placements: dict[int, dict] = {}
+daily_checkins: dict[date, DailyCheckIn] = {}
 
 
 def init_state(db_path: Path | str | None = None) -> None:
     global active_db_path, tasks, current_energy, feedback_data, time_blocks
     global availability_windows, wearable_data, next_task_id, end_of_day, manual_placements
+    global daily_checkins
 
     target_path = Path(db_path).resolve() if db_path else db.get_default_db_path()
     active_db_path = target_path
@@ -34,7 +36,24 @@ def init_state(db_path: Path | str | None = None) -> None:
     end_of_day = data["settings"]["end_of_day"]
     wearable_data = data["settings"]["wearable_data"]
     feedback_data = data["feedback"]
+    daily_checkins = data.get("daily_checkins", {})
     next_task_id = data["next_task_id"]
+
+    today_checkin = daily_checkins.get(date.today())
+    if today_checkin:
+        current_energy = today_checkin.energy
+
+
+def get_checkin_for_date(target_date: date) -> DailyCheckIn | None:
+    return daily_checkins.get(target_date)
+
+
+def set_daily_checkin(checkin: DailyCheckIn) -> None:
+    global current_energy
+    daily_checkins[checkin.date] = checkin
+    if checkin.date == date.today():
+        current_energy = checkin.energy
+
 
 
 def assign_task_id(task: Task) -> None:

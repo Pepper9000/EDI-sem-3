@@ -66,6 +66,9 @@ const api = {
   getEnergy: () => request('/energy'),
   setEnergy: (level) => request('/energy', { method: 'POST', body: JSON.stringify({ level }) }),
   getBiologicalState: () => request('/biological-state'),
+  getReadiness: (date) => request(date ? `/readiness?date=${encodeURIComponent(date)}` : '/readiness'),
+  saveReadiness: (checkin) => request('/readiness', { method: 'POST', body: JSON.stringify(checkin) }),
+  getReadinessHistory: () => request('/readiness/history'),
   getSchedule: (date) => request(date ? `/schedule?date=${encodeURIComponent(date)}` : '/schedule'),
   getSettings: () => request('/settings'),
   updateSettings: (endOfDay) => request('/settings', {

@@ -9,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from routes.availability import router as availability_router
 from routes.energy import router as energy_router
 from routes.feedback import router as feedback_router
+from routes.readiness import router as readiness_router
 from routes.settings import router as settings_router
 from routes.tasks import router as tasks_router
 from services.scheduler import generate_schedule_payload
@@ -25,6 +26,7 @@ app.add_middleware(
 
 app.include_router(tasks_router)
 app.include_router(energy_router)
+app.include_router(readiness_router)
 app.include_router(feedback_router)
 app.include_router(availability_router)
 app.include_router(settings_router)
