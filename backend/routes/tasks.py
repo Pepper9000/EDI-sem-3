@@ -1,32 +1,32 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
 from models.schemas import RescheduleTaskRequest, Task, TaskCompletionRequest, UpdateTaskRequest
 from services import db
-from services import state as state_module
 from services.scheduler import validate_task_reschedule, validate_task_update_placement
+from services.state import UserState, get_user_state
 
 router = APIRouter()
 
 
 @router.post("/tasks")
-def add_task(task: Task):
-    state_module.assign_task_id(task)
+def add_task(task: Task, user_state: UserState = Depends(get_user_state)):
+    user_state.assign_task_id(task)
     try:
-        db.add_task(task, db_path=state_module.active_db_path)
+        db.add_task(task, user_id=user_state.user_id, db_path=user_state.db_path)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
-    state_module.tasks.append(task)
+    user_state.tasks.append(task)
     return {"message": "Task added successfully", "task": task}
 
 
 @router.get("/tasks")
-def get_tasks():
-    return state_module.tasks
+def get_tasks(user_state: UserState = Depends(get_user_state)):
+    return user_state.tasks
 
 
 @router.put("/tasks/{task_id}")
-def update_task(task_id: int, request: UpdateTaskRequest):
-    existing_task = next((t for t in state_module.tasks if t.id == task_id), None)
+def update_task(task_id: int, request: UpdateTaskRequest, user_state: UserState = Depends(get_user_state)):
+    existing_task = next((t for t in user_state.tasks if t.id == task_id), None)
     if existing_task is None:
         raise HTTPException(status_code=404, detail="Task not found")
 
@@ -34,6 +34,7 @@ def update_task(task_id: int, request: UpdateTaskRequest):
         task_id=task_id,
         new_duration=request.duration,
         new_deadline=request.deadline,
+        user_state=user_state,
     )
     if not is_valid:
         raise HTTPException(status_code=409, detail=conflict_reason)
@@ -50,7 +51,7 @@ def update_task(task_id: int, request: UpdateTaskRequest):
     )
 
     try:
-        db.update_task(updated_task, db_path=state_module.active_db_path)
+        db.update_task(updated_task, user_id=user_state.user_id, db_path=user_state.db_path)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
 
@@ -60,15 +61,15 @@ def update_task(task_id: int, request: UpdateTaskRequest):
     existing_task.importance = request.importance
     existing_task.deadline = request.deadline
     existing_task.completed = new_completed
-    if new_completed and task_id in state_module.manual_placements:
-        state_module.manual_placements.pop(task_id, None)
+    if new_completed and task_id in user_state.manual_placements:
+        user_state.manual_placements.pop(task_id, None)
 
     return {"message": "Task updated successfully", "task": existing_task}
 
 
 @router.patch("/tasks/{task_id}/completion")
-def set_task_completion(task_id: int, request: TaskCompletionRequest):
-    existing_task = next((t for t in state_module.tasks if t.id == task_id), None)
+def set_task_completion(task_id: int, request: TaskCompletionRequest, user_state: UserState = Depends(get_user_state)):
+    existing_task = next((t for t in user_state.tasks if t.id == task_id), None)
     if existing_task is None:
         raise HTTPException(status_code=404, detail="Task not found")
 
@@ -78,7 +79,8 @@ def set_task_completion(task_id: int, request: TaskCompletionRequest):
         success = db.set_task_completion(
             task_id=task_id,
             completed=new_completed,
-            db_path=state_module.active_db_path,
+            user_id=user_state.user_id,
+            db_path=user_state.db_path,
         )
         if not success:
             raise HTTPException(status_code=404, detail="Task not found")
@@ -88,8 +90,8 @@ def set_task_completion(task_id: int, request: TaskCompletionRequest):
         raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
 
     existing_task.completed = new_completed
-    if new_completed and task_id in state_module.manual_placements:
-        state_module.manual_placements.pop(task_id, None)
+    if new_completed and task_id in user_state.manual_placements:
+        user_state.manual_placements.pop(task_id, None)
 
     return {
         "message": "Task marked as completed" if new_completed else "Task reopened",
@@ -99,47 +101,51 @@ def set_task_completion(task_id: int, request: TaskCompletionRequest):
 
 
 @router.delete("/tasks")
-def clear_tasks():
+def clear_tasks(user_state: UserState = Depends(get_user_state)):
     try:
-        db.clear_tasks(db_path=state_module.active_db_path)
+        db.clear_tasks(user_id=user_state.user_id, db_path=user_state.db_path)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
-    state_module.tasks.clear()
-    state_module.manual_placements.clear()
-    state_module.next_task_id = 1
+    user_state.tasks.clear()
+    user_state.manual_placements.clear()
+    user_state.next_task_id = 1
     return {"message": "All tasks cleared"}
 
 
 @router.delete("/tasks/{task_id}")
-def delete_task(task_id: int):
-    for index, task in enumerate(state_module.tasks):
+def delete_task(task_id: int, user_state: UserState = Depends(get_user_state)):
+    for index, task in enumerate(user_state.tasks):
         if task.id == task_id:
             try:
-                db.delete_task(task_id, db_path=state_module.active_db_path)
+                deleted = db.delete_task(task_id, user_id=user_state.user_id, db_path=user_state.db_path)
+                if not deleted:
+                    raise HTTPException(status_code=404, detail="Task not found")
+            except HTTPException:
+                raise
             except Exception as exc:
                 raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
-            del state_module.tasks[index]
-            state_module.manual_placements.pop(task_id, None)
+            del user_state.tasks[index]
+            user_state.manual_placements.pop(task_id, None)
             return {"message": f"Task {task_id} deleted successfully"}
     raise HTTPException(status_code=404, detail="Task not found")
 
 
 @router.post("/tasks/{task_id}/reschedule")
-def reschedule_task(task_id: int, request: RescheduleTaskRequest):
+def reschedule_task(task_id: int, request: RescheduleTaskRequest, user_state: UserState = Depends(get_user_state)):
     is_valid, error_msg, start_min, end_min = validate_task_reschedule(
-        task_id, request.date, request.start_time
+        task_id, request.date, request.start_time, user_state=user_state
     )
     if not is_valid:
         raise HTTPException(status_code=400, detail=error_msg)
 
     try:
         db.save_manual_placement(
-            task_id, request.date, request.start_time, db_path=state_module.active_db_path
+            task_id, request.date, request.start_time, user_id=user_state.user_id, db_path=user_state.db_path
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
 
-    state_module.manual_placements[task_id] = {
+    user_state.manual_placements[task_id] = {
         "date": request.date,
         "start_time": request.start_time,
     }
@@ -148,7 +154,5 @@ def reschedule_task(task_id: int, request: RescheduleTaskRequest):
         "task_id": task_id,
         "date": str(request.date),
         "start_time": request.start_time,
-        "end_time": state_module.minutes_to_time(end_min),
+        "end_time": user_state.minutes_to_time(end_min),
     }
-
-

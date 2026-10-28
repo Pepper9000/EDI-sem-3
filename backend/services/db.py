@@ -644,7 +644,10 @@ def load_all(db_path: Path | str | None = None, user_id: int = LEGACY_OWNER_ID) 
                 )
             )
 
-        next_task_id = max((t.id for t in tasks if t.id is not None), default=0) + 1
+        cursor = conn.execute("SELECT MAX(id) FROM tasks")
+        max_row = cursor.fetchone()
+        max_id = max_row[0] if max_row and max_row[0] is not None else 0
+        next_task_id = max_id + 1
 
         # Load readiness_checkins for user
         cursor = conn.execute(
@@ -683,30 +686,48 @@ def add_task(task: Task, user_id: int = LEGACY_OWNER_ID, db_path: Path | str | N
     conn = get_connection(db_path)
     try:
         with conn:
-            conn.execute(
-                """
-                INSERT INTO tasks (id, user_id, name, difficulty, duration, importance, deadline, completed)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    name=excluded.name,
-                    difficulty=excluded.difficulty,
-                    duration=excluded.duration,
-                    importance=excluded.importance,
-                    deadline=excluded.deadline,
-                    completed=excluded.completed
-                WHERE tasks.user_id = excluded.user_id
-                """,
-                (
-                    task.id,
-                    user_id,
-                    task.name,
-                    task.difficulty,
-                    task.duration,
-                    task.importance,
-                    str(task.deadline) if task.deadline else None,
-                    1 if task.completed else 0,
-                ),
-            )
+            if task.id is None:
+                cursor = conn.execute(
+                    """
+                    INSERT INTO tasks (user_id, name, difficulty, duration, importance, deadline, completed)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        user_id,
+                        task.name,
+                        task.difficulty,
+                        task.duration,
+                        task.importance,
+                        str(task.deadline) if task.deadline else None,
+                        1 if task.completed else 0,
+                    ),
+                )
+                task.id = cursor.lastrowid
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO tasks (id, user_id, name, difficulty, duration, importance, deadline, completed)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        name=excluded.name,
+                        difficulty=excluded.difficulty,
+                        duration=excluded.duration,
+                        importance=excluded.importance,
+                        deadline=excluded.deadline,
+                        completed=excluded.completed
+                    WHERE tasks.user_id = excluded.user_id
+                    """,
+                    (
+                        task.id,
+                        user_id,
+                        task.name,
+                        task.difficulty,
+                        task.duration,
+                        task.importance,
+                        str(task.deadline) if task.deadline else None,
+                        1 if task.completed else 0,
+                    ),
+                )
     finally:
         conn.close()
 

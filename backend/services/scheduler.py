@@ -1,14 +1,19 @@
 from datetime import date, timedelta
+from typing import Any
 
 from ml.personalization import train_model
-from services import state as state_module
 from services.readiness import calculate_readiness
+from services.state import UserState, get_user_state
 
 
 def validate_task_reschedule(
-    task_id: int, target_date: date, start_time: str
+    task_id: int,
+    target_date: date,
+    start_time: str,
+    user_state: UserState | None = None,
 ) -> tuple[bool, str | None, int, int]:
-    task = next((t for t in state_module.tasks if t.id == task_id), None)
+    state = user_state or get_user_state()
+    task = next((t for t in state.tasks if t.id == task_id), None)
     if task is None:
         return False, "Task not found.", 0, 0
     if task.completed:
@@ -26,7 +31,7 @@ def validate_task_reschedule(
         )
 
     try:
-        start_min = state_module.time_to_minutes(start_time)
+        start_min = state.time_to_minutes(start_time)
     except Exception:
         return False, "Invalid start time format. Use HH:MM.", 0, 0
 
@@ -42,16 +47,16 @@ def validate_task_reschedule(
         )
 
     end_min = start_min + task.duration
-    cutoff = state_module.time_to_minutes(state_module.end_of_day)
+    cutoff = state.time_to_minutes(state.end_of_day)
     if end_min > cutoff:
         return (
             False,
-            f"Task ends at {state_module.minutes_to_time(end_min)}, which exceeds the {state_module.end_of_day} cutoff.",
+            f"Task ends at {state.minutes_to_time(end_min)}, which exceeds the {state.end_of_day} cutoff.",
             0,
             0,
         )
 
-    if not state_module.interval_is_available(start_min, end_min, target_date):
+    if not state.interval_is_available(start_min, end_min, target_date):
         return (
             False,
             "Proposed time slot is outside your configured availability windows or conflicts with a busy block.",
@@ -60,9 +65,9 @@ def validate_task_reschedule(
         )
 
     # Check overlaps against other tasks on target_date
-    saved_placement = state_module.manual_placements.pop(task_id, None)
+    saved_placement = state.manual_placements.pop(task_id, None)
     try:
-        schedule_payload = generate_schedule_payload()
+        schedule_payload = generate_schedule_payload(user_state=state)
         target_day = next(
             (day for day in schedule_payload["days"] if day["date"] == str(target_date)),
             None,
@@ -75,21 +80,25 @@ def validate_task_reschedule(
                     if start_min < o_end and end_min > o_start:
                         return (
                             False,
-                            f"Proposed slot ({start_time} - {state_module.minutes_to_time(end_min)}) overlaps with task '{item['task']}' ({item['start_time']} - {item['end_time']}).",
+                            f"Proposed slot ({start_time} - {state.minutes_to_time(end_min)}) overlaps with task '{item['task']}' ({item['start_time']} - {item['end_time']}).",
                             0,
                             0,
                         )
     finally:
         if saved_placement is not None:
-            state_module.manual_placements[task_id] = saved_placement
+            state.manual_placements[task_id] = saved_placement
 
     return True, None, start_min, end_min
 
 
 def validate_task_update_placement(
-    task_id: int, new_duration: int, new_deadline: date | None
+    task_id: int,
+    new_duration: int,
+    new_deadline: date | None,
+    user_state: UserState | None = None,
 ) -> tuple[bool, str | None]:
-    placement = state_module.manual_placements.get(task_id)
+    state = user_state or get_user_state()
+    placement = state.manual_placements.get(task_id)
     if not placement:
         return True, None
 
@@ -106,43 +115,43 @@ def validate_task_update_placement(
         )
 
     try:
-        p_start_min = state_module.time_to_minutes(p_start_str)
+        p_start_min = state.time_to_minutes(p_start_str)
     except Exception:
         return False, "Invalid manual placement start time."
 
     p_end_min = p_start_min + new_duration
-    cutoff = state_module.time_to_minutes(state_module.end_of_day)
+    cutoff = state.time_to_minutes(state.end_of_day)
 
     # 2. Cutoff check: task cannot exceed the configured end of day
     if p_end_min > cutoff:
         return (
             False,
-            f"Cannot update task: with duration {new_duration}m, manually placed slot on {p_date} ends at {state_module.minutes_to_time(p_end_min)}, exceeding the {state_module.end_of_day} cutoff.",
+            f"Cannot update task: with duration {new_duration}m, manually placed slot on {p_date} ends at {state.minutes_to_time(p_end_min)}, exceeding the {state.end_of_day} cutoff.",
         )
 
     # 3. Availability and busy intervals check
-    if not state_module.interval_is_available(p_start_min, p_end_min, p_date):
+    if not state.interval_is_available(p_start_min, p_end_min, p_date):
         return (
             False,
-            f"Cannot update task: with duration {new_duration}m, manually placed slot on {p_date} ({p_start_str} - {state_module.minutes_to_time(p_end_min)}) falls outside configured availability or conflicts with a busy block.",
+            f"Cannot update task: with duration {new_duration}m, manually placed slot on {p_date} ({p_start_str} - {state.minutes_to_time(p_end_min)}) falls outside configured availability or conflicts with a busy block.",
         )
 
     # 4. Overlap with other manually placed tasks on the same date
-    for other_id, other_placement in state_module.manual_placements.items():
+    for other_id, other_placement in state.manual_placements.items():
         if other_id == task_id:
             continue
         if other_placement.get("date") != p_date:
             continue
-        other_task = next((t for t in state_module.tasks if t.id == other_id), None)
+        other_task = next((t for t in state.tasks if t.id == other_id), None)
         if not other_task:
             continue
         try:
-            o_start = state_module.time_to_minutes(other_placement["start_time"])
+            o_start = state.time_to_minutes(other_placement["start_time"])
             o_end = o_start + other_task.duration
             if p_start_min < o_end and p_end_min > o_start:
                 return (
                     False,
-                    f"Cannot update task: duration {new_duration}m causes manual placement ({p_start_str} - {state_module.minutes_to_time(p_end_min)}) to overlap with manually placed task '{other_task.name}' ({other_placement['start_time']} - {state_module.minutes_to_time(o_end)}).",
+                    f"Cannot update task: duration {new_duration}m causes manual placement ({p_start_str} - {state.minutes_to_time(p_end_min)}) to overlap with manually placed task '{other_task.name}' ({other_placement['start_time']} - {state.minutes_to_time(o_end)}).",
                 )
         except Exception:
             continue
@@ -151,7 +160,7 @@ def validate_task_update_placement(
 
 
 def build_task_explanation(
-    task: state_module.Task,
+    task: Any,
     target_date: date,
     start_time: str,
     is_manual: bool,
@@ -235,10 +244,14 @@ def build_task_explanation(
 
 
 def get_free_contiguous_chunks(
-    candidate_date: date, reserved_intervals: list[tuple[int, int]] | None, cutoff: int
+    candidate_date: date,
+    reserved_intervals: list[tuple[int, int]] | None,
+    cutoff: int,
+    user_state: UserState | None = None,
 ) -> list[tuple[int, int]]:
     """Returns sorted non-overlapping (start_minute, end_minute) free contiguous intervals."""
-    free_intervals = state_module.get_free_intervals(candidate_date)
+    state = user_state or get_user_state()
+    free_intervals = state.get_free_intervals(candidate_date)
     if not free_intervals:
         return []
 
@@ -266,12 +279,16 @@ def get_free_contiguous_chunks(
     return [c for c in chunks if c[1] > c[0]]
 
 
-def generate_schedule_payload(target_date_str: str | None = None) -> dict:
+def generate_schedule_payload(
+    target_date_str: str | None = None,
+    user_state: UserState | None = None,
+) -> dict:
+    state = user_state or get_user_state()
     planning_start = date.today()
     horizon_dates = [planning_start + timedelta(days=i) for i in range(7)]
-    effective_energy = state_module.get_effective_energy()
-    user_energy = state_module.current_energy
-    cutoff = state_module.time_to_minutes(state_module.end_of_day)
+    effective_energy = state.get_effective_energy()
+    user_energy = state.current_energy
+    cutoff = state.time_to_minutes(state.end_of_day)
 
     target_date = planning_start
     if target_date_str:
@@ -282,7 +299,7 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
         except ValueError:
             target_date = planning_start
 
-    today_checkin = state_module.get_checkin_for_date(planning_start)
+    today_checkin = state.get_checkin_for_date(planning_start)
     if today_checkin:
         today_readiness = calculate_readiness(
             energy=today_checkin.energy,
@@ -299,10 +316,10 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
         today_checkin.sleep_hours is not None or today_checkin.sleep_quality is not None
     )
     today_readiness_score = today_readiness["score"]
-    active_tasks = [t for t in state_module.tasks if not t.completed]
+    active_tasks = [t for t in state.tasks if not t.completed]
 
     # If no availability windows exist at all in the system
-    if not state_module.availability_windows:
+    if not state.availability_windows:
         unscheduled_tasks = [{
             "task_id": task.id,
             "task": task.name,
@@ -351,22 +368,22 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
         is_target_today = (target_date == planning_start)
         return {
             "date": str(target_date),
-            "energy": state_module.current_energy if is_target_today else None,
-            "circadian_energy": state_module.circadian_energy() if is_target_today else None,
-            "wearable_energy": state_module.wearable_energy() if is_target_today else None,
+            "energy": state.current_energy if is_target_today else None,
+            "circadian_energy": state.circadian_energy() if is_target_today else None,
+            "wearable_energy": state.wearable_energy() if is_target_today else None,
             "effective_energy": effective_energy if is_target_today else None,
             "readiness": "known" if is_target_today else "unknown",
             "readiness_score": today_readiness_score if is_target_today else None,
             "readiness_details": today_readiness if is_target_today else None,
-            "current_energy": state_module.current_energy,
-            "end_of_day": state_module.end_of_day,
+            "current_energy": state.current_energy,
+            "end_of_day": state.end_of_day,
             "available_minutes": 0,
             "scheduled_minutes": 0,
             "unused_minutes": 0,
             "unscheduled_count": len(unscheduled_tasks),
             "tasks_total": len(active_tasks),
             "active_tasks_count": len(active_tasks),
-            "completed_tasks_count": len(state_module.tasks) - len(active_tasks),
+            "completed_tasks_count": len(state.tasks) - len(active_tasks),
             "schedule": target_day["schedule"],
             "days": days,
             "weekly_overview": weekly_overview,
@@ -376,10 +393,9 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
             "message": "No availability windows have been configured yet. Add one or more free windows before generating a schedule.",
         }
 
-    model = train_model()
+    model = train_model(state.feedback_data)
     is_model_trained = model is not None
     scored_tasks = []
-
 
     for task in active_tasks:
         if is_model_trained:
@@ -387,8 +403,8 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
         else:
             probability = 0.5
 
-        urgency = state_module.urgency_score(task, planning_start)
-        energy_fit = state_module.energy_fit_score(task, user_energy)
+        urgency = state.urgency_score(task, planning_start)
+        energy_fit = state.energy_fit_score(task, user_energy)
 
         # Energy / Readiness difficulty alignment preference
         if has_sleep_data and today_readiness_score is not None:
@@ -432,8 +448,8 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
     manually_placed_ids: set[int] = set()
 
     # Lock in manual placements that remain valid without conflicts
-    for task_id, placement in list(state_module.manual_placements.items()):
-        task = next((t for t in state_module.tasks if t.id == task_id), None)
+    for task_id, placement in list(state.manual_placements.items()):
+        task = next((t for t in state.tasks if t.id == task_id), None)
         if task is None or task.completed:
             continue
         p_date = placement.get("date")
@@ -443,23 +459,23 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
         if task.deadline is not None and p_date > task.deadline:
             continue
         try:
-            p_start = state_module.time_to_minutes(p_start_str)
+            p_start = state.time_to_minutes(p_start_str)
         except Exception:
             continue
         p_end = p_start + task.duration
         if p_end > cutoff:
             continue
-        if not state_module.interval_is_available(p_start, p_end, p_date):
+        if not state.interval_is_available(p_start, p_end, p_date):
             continue
-        if state_module.conflicts_with_reserved(p_start, p_end, day_reserved[p_date]):
+        if state.conflicts_with_reserved(p_start, p_end, day_reserved[p_date]):
             continue
 
         day_reserved[p_date].append((p_start, p_end))
-        task_urgency = state_module.urgency_score(task, planning_start)
+        task_urgency = state.urgency_score(task, planning_start)
         is_today = (p_date == planning_start)
 
         explanation = f"Manually placed at {p_start_str} on {p_date}. This placement was chosen manually by you."
-        reason = state_module.build_reason_list(
+        reason = state.build_reason_list(
             task=task,
             energy_level=user_energy if is_today else None,
             urgency=task_urgency,
@@ -479,10 +495,10 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
             "session_count": 1,
             "deadline": str(task.deadline) if task.deadline else None,
             "start_time": p_start_str,
-            "end_time": state_module.minutes_to_time(p_end),
+            "end_time": state.minutes_to_time(p_end),
             "date": str(p_date),
             "type": "task",
-            "energy_fit": state_module.energy_fit_score(task, user_energy) if is_today else None,
+            "energy_fit": state.energy_fit_score(task, user_energy) if is_today else None,
             "urgency": task_urgency,
             "predicted_success": 0.5,
             "explanation": explanation,
@@ -514,7 +530,7 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
         if task.deadline is not None and task.deadline == planning_start:
             today_capacity = sum(
                 (c[1] - c[0])
-                for c in get_free_contiguous_chunks(planning_start, day_reserved[planning_start], cutoff)
+                for c in get_free_contiguous_chunks(planning_start, day_reserved[planning_start], cutoff, user_state=state)
             )
             if today_capacity < task.duration:
                 # Cannot complete before today's deadline; leave unscheduled
@@ -525,7 +541,7 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
             if remaining_duration <= 0:
                 break
 
-            chunks = get_free_contiguous_chunks(candidate_date, day_reserved[candidate_date], cutoff)
+            chunks = get_free_contiguous_chunks(candidate_date, day_reserved[candidate_date], cutoff, user_state=state)
             if not chunks:
                 continue
 
@@ -555,13 +571,13 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
             session_task_name = (
                 task.name if total_sessions == 1 else f"{task.name} (Part {s_idx})"
             )
-            start_time_str = state_module.minutes_to_time(s_start)
-            end_time_str = state_module.minutes_to_time(s_end)
+            start_time_str = state.minutes_to_time(s_start)
+            end_time_str = state.minutes_to_time(s_end)
             is_today = (s_date == planning_start)
 
             has_busy_avoided = any(
                 block.type == "busy" and block.date == s_date
-                for block in state_module.get_effective_time_blocks_for_date(s_date)
+                for block in state.get_effective_time_blocks_for_date(s_date)
             )
 
             base_explanation = build_task_explanation(
@@ -585,7 +601,7 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
                 else base_explanation
             )
 
-            reason = state_module.build_reason_list(
+            reason = state.build_reason_list(
                 task=task,
                 energy_level=user_energy if is_today else None,
                 urgency=item["urgency"],
@@ -681,12 +697,12 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
                 if gap >= 30:
                     break_start = final_day_schedule[-1]["end_minute"]
                     break_end = break_start + 15
-                    if state_module.interval_is_available(break_start, break_end, d):
+                    if state.interval_is_available(break_start, break_end, d):
                         final_day_schedule.append({
                             "task": "Break",
                             "duration": 15,
-                            "start_time": state_module.minutes_to_time(break_start),
-                            "end_time": state_module.minutes_to_time(break_end),
+                            "start_time": state.minutes_to_time(break_start),
+                            "end_time": state.minutes_to_time(break_end),
                             "date": str(d),
                             "type": "break",
                             "reason": ["15-minute recovery break between work blocks"],
@@ -697,7 +713,7 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
         # Include unplaced tasks assigned to this date
         final_day_schedule.extend(unscheduled_by_date[d])
 
-        available_cap = state_module.available_minutes(d)
+        available_cap = state.available_minutes(d)
         scheduled_mins = sum(
             entry["duration"] for entry in final_day_schedule if entry.get("type") == "task"
         )
@@ -748,22 +764,22 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
     is_target_today = (target_date == planning_start)
     return {
         "date": str(target_date),
-        "energy": state_module.current_energy if is_target_today else None,
-        "circadian_energy": state_module.circadian_energy() if is_target_today else None,
-        "wearable_energy": state_module.wearable_energy() if is_target_today else None,
+        "energy": state.current_energy if is_target_today else None,
+        "circadian_energy": state.circadian_energy() if is_target_today else None,
+        "wearable_energy": state.wearable_energy() if is_target_today else None,
         "effective_energy": effective_energy if is_target_today else None,
         "readiness": "known" if is_target_today else "unknown",
         "readiness_score": today_readiness_score if is_target_today else None,
         "readiness_details": today_readiness if is_target_today else None,
-        "current_energy": state_module.current_energy,
-        "end_of_day": state_module.end_of_day,
+        "current_energy": state.current_energy,
+        "end_of_day": state.end_of_day,
         "available_minutes": target_day["available_minutes"],
         "scheduled_minutes": target_day["scheduled_minutes"],
         "unused_minutes": target_day["unused_minutes"],
         "unscheduled_count": target_day["unscheduled_count"],
         "tasks_total": len(active_tasks),
         "active_tasks_count": len(active_tasks),
-        "completed_tasks_count": len(state_module.tasks) - len(active_tasks),
+        "completed_tasks_count": len(state.tasks) - len(active_tasks),
         "schedule": target_day["schedule"],
         "days": days,
         "weekly_overview": weekly_overview,

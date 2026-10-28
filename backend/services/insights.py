@@ -9,7 +9,7 @@ def calculate_productivity_insights(
 ) -> dict[str, Any]:
     if checkins is None:
         from services import state as state_module
-        checkins = list(state_module.daily_checkins.values())
+        checkins = list(state_module.get_user_state().daily_checkins.values())
 
     dur_checkins = [c for c in checkins if getattr(c, "sleep_hours", None) is not None]
     qual_checkins = [c for c in checkins if getattr(c, "sleep_quality", None) is not None]

@@ -1,217 +1,240 @@
+import contextvars
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+import os
 from pathlib import Path
+from typing import Any
+
+from fastapi import Depends, Request
 
 from models.schemas import Availability, DailyCheckIn, Feedback, Task, TimeBlock, WearableData
 from services import db
 
 
-active_db_path: Path | None = None
-active_user_id: int = db.LEGACY_OWNER_ID
+@dataclass
+class UserState:
+    user_id: int
+    db_path: Path
+    tasks: list[Task] = field(default_factory=list)
+    manual_placements: dict[int, dict] = field(default_factory=dict)
+    availability_windows: list[Availability] = field(default_factory=list)
+    time_blocks: list[TimeBlock] = field(default_factory=list)
+    recurring_busy_rules: list[dict] = field(default_factory=list)
+    recurring_busy_exceptions: set[tuple[int, str]] = field(default_factory=set)
+    current_energy: int = 3
+    end_of_day: str = "22:00"
+    wearable_data: WearableData | None = None
+    feedback_data: list[Feedback] = field(default_factory=list)
+    daily_checkins: dict[date, DailyCheckIn] = field(default_factory=dict)
+    next_task_id: int = 1
 
-tasks: list[Task] = []
-current_energy = 3
-feedback_data: list[Feedback] = []
-time_blocks: list[TimeBlock] = []
-recurring_busy_rules: list[dict] = []
-recurring_busy_exceptions: set[tuple[int, str]] = set()
-availability_windows: list[Availability] = []
-wearable_data: WearableData | None = None
-next_task_id = 1
-end_of_day = "22:00"
-manual_placements: dict[int, dict] = {}
-daily_checkins: dict[date, DailyCheckIn] = {}
+    @classmethod
+    def load(cls, user_id: int = db.LEGACY_OWNER_ID, db_path: Path | str | None = None) -> "UserState":
+        target_path = Path(db_path).resolve() if db_path else get_active_db_path()
+        data = db.load_all(target_path, user_id=user_id)
+        daily_checkins = data.get("daily_checkins", {})
+        current_energy = data["settings"]["current_energy"]
+        today_checkin = daily_checkins.get(date.today())
+        if today_checkin:
+            current_energy = today_checkin.energy
 
+        return cls(
+            user_id=user_id,
+            db_path=target_path,
+            tasks=data["tasks"],
+            manual_placements=data["manual_placements"],
+            availability_windows=data["availability"],
+            time_blocks=data["time_blocks"],
+            recurring_busy_rules=data.get("recurring_busy_rules", []),
+            recurring_busy_exceptions=set(data.get("recurring_busy_exceptions", set())),
+            current_energy=current_energy,
+            end_of_day=data["settings"]["end_of_day"],
+            wearable_data=data["settings"]["wearable_data"],
+            feedback_data=data["feedback"],
+            daily_checkins=daily_checkins,
+            next_task_id=data["next_task_id"],
+        )
 
-def init_state(db_path: Path | str | None = None) -> None:
-    global active_db_path, tasks, current_energy, feedback_data, time_blocks
-    global recurring_busy_rules, recurring_busy_exceptions, availability_windows, wearable_data, next_task_id, end_of_day, manual_placements
-    global daily_checkins
+    def get_checkin_for_date(self, target_date: date) -> DailyCheckIn | None:
+        return self.daily_checkins.get(target_date)
 
-    target_path = Path(db_path).resolve() if db_path else db.get_default_db_path()
-    active_db_path = target_path
-    data = db.load_all(target_path, user_id=active_user_id)
+    def set_daily_checkin(self, checkin: DailyCheckIn) -> None:
+        self.daily_checkins[checkin.date] = checkin
+        if checkin.date == date.today():
+            self.current_energy = checkin.energy
 
-    tasks = data["tasks"]
-    manual_placements = data["manual_placements"]
-    availability_windows = data["availability"]
-    time_blocks = data["time_blocks"]
-    recurring_busy_rules = data.get("recurring_busy_rules", [])
-    recurring_busy_exceptions = set(data.get("recurring_busy_exceptions", set()))
-    current_energy = data["settings"]["current_energy"]
-    end_of_day = data["settings"]["end_of_day"]
-    wearable_data = data["settings"]["wearable_data"]
-    feedback_data = data["feedback"]
-    daily_checkins = data.get("daily_checkins", {})
-    next_task_id = data["next_task_id"]
-
-    today_checkin = daily_checkins.get(date.today())
-    if today_checkin:
-        current_energy = today_checkin.energy
-
-
-def get_checkin_for_date(target_date: date) -> DailyCheckIn | None:
-    return daily_checkins.get(target_date)
-
-
-def set_daily_checkin(checkin: DailyCheckIn) -> None:
-    global current_energy
-    daily_checkins[checkin.date] = checkin
-    if checkin.date == date.today():
-        current_energy = checkin.energy
-
-
-
-def assign_task_id(task: Task) -> None:
-    global next_task_id
-    if task.id is None:
-        task.id = next_task_id
-        next_task_id += 1
-    else:
-        if task.id >= next_task_id:
-            next_task_id = task.id + 1
-
-
-def time_to_minutes(value: str) -> int:
-    hour, minute = map(int, value.split(":"))
-    return hour * 60 + minute
-
-
-def minutes_to_time(minutes: int) -> str:
-    hour = minutes // 60
-    minute = minutes % 60
-    return f"{hour:02d}:{minute:02d}"
-
-
-def circadian_energy() -> int:
-    hour = datetime.now().hour
-    if 9 <= hour < 12:
-        return 5
-    if 12 <= hour < 14:
-        return 3
-    if 14 <= hour < 17:
-        return 4
-    if 17 <= hour < 20:
-        return 3
-    if 20 <= hour < 22:
-        return 2
-    return 1
-
-
-def wearable_energy() -> int:
-    if wearable_data is None:
-        return current_energy
-
-    score = 0
-    if wearable_data.sleep_hours >= 8:
-        score += 2
-    elif wearable_data.sleep_hours >= 6:
-        score += 1
-    if wearable_data.resting_heart_rate < 65:
-        score += 1
-    if wearable_data.hrv >= 50:
-        score += 1
-    if wearable_data.steps >= 7000:
-        score += 1
-    return max(1, min(5, score))
-
-
-def get_effective_energy() -> int:
-    time_energy = circadian_energy()
-    watch_energy = wearable_energy()
-    return max(1, min(5, round((current_energy + time_energy + watch_energy) / 3)))
-
-
-def urgency_score(task: Task, current_date: date | None = None) -> int:
-    if task.deadline is None:
-        return 0
-    today = current_date or date.today()
-    remaining_days = (task.deadline - today).days
-    if remaining_days <= 0:
-        return 5
-    if remaining_days == 1:
-        return 4
-    if remaining_days <= 3:
-        return 3
-    if remaining_days <= 7:
-        return 2
-    return 1
-
-
-def energy_fit_score(task: Task, energy_level: int) -> int:
-    return max(1, min(5, 6 - abs(task.difficulty - energy_level)))
-
-
-def add_availability_window(window: Availability) -> bool:
-    for existing in availability_windows:
-        if (
-            existing.date == window.date
-            and existing.start_time == window.start_time
-            and existing.end_time == window.end_time
-        ):
-            return False
-    availability_windows.append(window)
-    return True
-
-
-def conflicts_with_busy(start: int, end: int, schedule_date: date) -> bool:
-    for block in get_effective_time_blocks_for_date(schedule_date):
-        if block.type != "busy":
-            continue
-        block_start = time_to_minutes(block.start_time)
-        block_end = time_to_minutes(block.end_time)
-        if start < block_end and end > block_start:
-            return True
-    return False
-
-
-def get_merged_availability_intervals(schedule_date: date) -> list[tuple[int, int]]:
-    cutoff = time_to_minutes(end_of_day)
-    intervals: list[tuple[int, int]] = []
-    for window in availability_windows:
-        if window.date != schedule_date:
-            continue
-        start = time_to_minutes(window.start_time)
-        end = min(time_to_minutes(window.end_time), cutoff)
-        if start < end:
-            intervals.append((start, end))
-
-    if not intervals:
-        return []
-
-    merged: list[tuple[int, int]] = []
-    for start, end in sorted(intervals):
-        if merged and start <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+    def assign_task_id(self, task: Task) -> None:
+        if task.id is None:
+            task.id = self.next_task_id
+            self.next_task_id += 1
         else:
-            merged.append((start, end))
-    return merged
+            if task.id >= self.next_task_id:
+                self.next_task_id = task.id + 1
 
+    @staticmethod
+    def time_to_minutes(value: str) -> int:
+        hour, minute = map(int, value.split(":"))
+        return hour * 60 + minute
 
-def get_effective_time_blocks(horizon_dates: list[date] | None = None) -> list[TimeBlock]:
-    if horizon_dates is None:
-        planning_start = date.today()
-        horizon_dates = [planning_start + timedelta(days=i) for i in range(7)]
+    @staticmethod
+    def minutes_to_time(minutes: int) -> str:
+        hour = minutes // 60
+        minute = minutes % 60
+        return f"{hour:02d}:{minute:02d}"
 
-    result: list[TimeBlock] = list(time_blocks)
-    existing_keys = {
-        (str(b.date), b.start_time, b.end_time, b.type)
-        for b in result
-    }
+    def circadian_energy(self) -> int:
+        hour = datetime.now().hour
+        if 9 <= hour < 12:
+            return 5
+        if 12 <= hour < 14:
+            return 3
+        if 14 <= hour < 17:
+            return 4
+        if 17 <= hour < 20:
+            return 3
+        if 20 <= hour < 22:
+            return 2
+        return 1
 
-    for rule in recurring_busy_rules:
-        rule_id = rule.get("id")
-        target_weekdays = set(rule.get("weekdays", []))
-        for d in horizon_dates:
-            date_str = str(d)
-            if rule_id is not None and (rule_id, date_str) in recurring_busy_exceptions:
+    def wearable_energy(self) -> int:
+        if self.wearable_data is None:
+            return self.current_energy
+
+        score = 0
+        if self.wearable_data.sleep_hours >= 8:
+            score += 2
+        elif self.wearable_data.sleep_hours >= 6:
+            score += 1
+        if self.wearable_data.resting_heart_rate < 65:
+            score += 1
+        if self.wearable_data.hrv >= 50:
+            score += 1
+        if self.wearable_data.steps >= 7000:
+            score += 1
+        return max(1, min(5, score))
+
+    def get_effective_energy(self) -> int:
+        time_energy = self.circadian_energy()
+        watch_energy = self.wearable_energy()
+        return max(1, min(5, round((self.current_energy + time_energy + watch_energy) / 3)))
+
+    @staticmethod
+    def urgency_score(task: Task, current_date: date | None = None) -> int:
+        if task.deadline is None:
+            return 0
+        today = current_date or date.today()
+        remaining_days = (task.deadline - today).days
+        if remaining_days <= 0:
+            return 5
+        if remaining_days == 1:
+            return 4
+        if remaining_days <= 3:
+            return 3
+        if remaining_days <= 7:
+            return 2
+        return 1
+
+    @staticmethod
+    def energy_fit_score(task: Task, energy_level: int) -> int:
+        return max(1, min(5, 6 - abs(task.difficulty - energy_level)))
+
+    def add_availability_window(self, window: Availability) -> bool:
+        for existing in self.availability_windows:
+            if (
+                existing.date == window.date
+                and existing.start_time == window.start_time
+                and existing.end_time == window.end_time
+            ):
+                return False
+        self.availability_windows.append(window)
+        return True
+
+    def conflicts_with_busy(self, start: int, end: int, schedule_date: date) -> bool:
+        for block in self.get_effective_time_blocks_for_date(schedule_date):
+            if block.type != "busy":
                 continue
-            if d.weekday() in target_weekdays:
-                key = (date_str, rule["start_time"], rule["end_time"], rule.get("type", "busy"))
+            block_start = self.time_to_minutes(block.start_time)
+            block_end = self.time_to_minutes(block.end_time)
+            if start < block_end and end > block_start:
+                return True
+        return False
+
+    def get_merged_availability_intervals(self, schedule_date: date) -> list[tuple[int, int]]:
+        cutoff = self.time_to_minutes(self.end_of_day)
+        intervals: list[tuple[int, int]] = []
+        for window in self.availability_windows:
+            if window.date != schedule_date:
+                continue
+            start = self.time_to_minutes(window.start_time)
+            end = min(self.time_to_minutes(window.end_time), cutoff)
+            if start < end:
+                intervals.append((start, end))
+
+        if not intervals:
+            return []
+
+        merged: list[tuple[int, int]] = []
+        for start, end in sorted(intervals):
+            if merged and start <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+            else:
+                merged.append((start, end))
+        return merged
+
+    def get_effective_time_blocks(self, horizon_dates: list[date] | None = None) -> list[TimeBlock]:
+        if horizon_dates is None:
+            planning_start = date.today()
+            horizon_dates = [planning_start + timedelta(days=i) for i in range(7)]
+
+        result: list[TimeBlock] = list(self.time_blocks)
+        existing_keys = {
+            (str(b.date), b.start_time, b.end_time, b.type)
+            for b in result
+        }
+
+        for rule in self.recurring_busy_rules:
+            rule_id = rule.get("id")
+            target_weekdays = set(rule.get("weekdays", []))
+            for d in horizon_dates:
+                date_str = str(d)
+                if rule_id is not None and (rule_id, date_str) in self.recurring_busy_exceptions:
+                    continue
+                if d.weekday() in target_weekdays:
+                    key = (date_str, rule["start_time"], rule["end_time"], rule.get("type", "busy"))
+                    if key not in existing_keys:
+                        existing_keys.add(key)
+                        result.append(
+                            TimeBlock(
+                                date=d,
+                                start_time=rule["start_time"],
+                                end_time=rule["end_time"],
+                                type=rule.get("type", "busy"),
+                                is_recurring=True,
+                                recurring_rule_id=rule.get("id"),
+                            )
+                        )
+        result.sort(key=lambda b: (b.date, b.start_time))
+        return result
+
+    def get_effective_time_blocks_for_date(self, target_date: date) -> list[TimeBlock]:
+        blocks_for_date = [b for b in self.time_blocks if b.date == target_date]
+        existing_keys = {
+            (b.start_time, b.end_time, b.type)
+            for b in blocks_for_date
+        }
+        date_str = str(target_date)
+        for rule in self.recurring_busy_rules:
+            rule_id = rule.get("id")
+            if rule_id is not None and (rule_id, date_str) in self.recurring_busy_exceptions:
+                continue
+            if target_date.weekday() in set(rule.get("weekdays", [])):
+                key = (rule["start_time"], rule["end_time"], rule.get("type", "busy"))
                 if key not in existing_keys:
                     existing_keys.add(key)
-                    result.append(
+                    blocks_for_date.append(
                         TimeBlock(
-                            date=d,
+                            date=target_date,
                             start_time=rule["start_time"],
                             end_time=rule["end_time"],
                             type=rule.get("type", "busy"),
@@ -219,139 +242,248 @@ def get_effective_time_blocks(horizon_dates: list[date] | None = None) -> list[T
                             recurring_rule_id=rule.get("id"),
                         )
                     )
-    result.sort(key=lambda b: (b.date, b.start_time))
-    return result
+        blocks_for_date.sort(key=lambda b: b.start_time)
+        return blocks_for_date
+
+    def get_free_intervals(self, schedule_date: date) -> list[tuple[int, int]]:
+        merged_availability = self.get_merged_availability_intervals(schedule_date)
+        if not merged_availability:
+            return []
+
+        raw_busy = [
+            (self.time_to_minutes(block.start_time), self.time_to_minutes(block.end_time))
+            for block in self.get_effective_time_blocks_for_date(schedule_date)
+            if block.type == "busy"
+        ]
+        merged_busy: list[tuple[int, int]] = []
+        for start, end in sorted(raw_busy):
+            if start >= end:
+                continue
+            if merged_busy and start <= merged_busy[-1][1]:
+                merged_busy[-1] = (merged_busy[-1][0], max(merged_busy[-1][1], end))
+            else:
+                merged_busy.append((start, end))
+
+        free_intervals: list[tuple[int, int]] = []
+        for win_start, win_end in merged_availability:
+            cursor = win_start
+            for b_start, b_end in merged_busy:
+                if b_end <= cursor or b_start >= win_end:
+                    continue
+                if b_start > cursor:
+                    free_intervals.append((cursor, min(b_start, win_end)))
+                cursor = max(cursor, min(b_end, win_end))
+                if cursor >= win_end:
+                    break
+            if cursor < win_end:
+                free_intervals.append((cursor, win_end))
+
+        return free_intervals
+
+    def interval_is_available(self, start: int, end: int, schedule_date: date) -> bool:
+        for free_start, free_end in self.get_free_intervals(schedule_date):
+            if free_start <= start and end <= free_end:
+                return True
+        return False
+
+    @staticmethod
+    def conflicts_with_reserved(start: int, end: int, reserved_intervals: list[tuple[int, int]] | None) -> bool:
+        if not reserved_intervals:
+            return False
+        for reserved_start, reserved_end in reserved_intervals:
+            if start < reserved_end and end > reserved_start:
+                return True
+        return False
+
+    def find_task_slot(self, task_duration: int, schedule_date: date, reserved_intervals: list[tuple[int, int]] | None = None) -> int | None:
+        for free_start, free_end in self.get_free_intervals(schedule_date):
+            start_candidate = free_start
+            while start_candidate + task_duration <= free_end:
+                candidate_end = start_candidate + task_duration
+                if not self.conflicts_with_reserved(start_candidate, candidate_end, reserved_intervals):
+                    return start_candidate
+                start_candidate += 15
+        return None
+
+    def available_minutes(self, schedule_date: date) -> int:
+        return sum(end - start for start, end in self.get_free_intervals(schedule_date))
+
+    @staticmethod
+    def build_reason_list(
+        task: Task,
+        energy_level: int | None = None,
+        urgency: int = 0,
+        probability: float = 0.5,
+        is_today: bool = True,
+        is_manual: bool = False,
+    ) -> list[str]:
+        reasons: list[str] = []
+        if is_manual:
+            reasons.append("Manual placement")
+        if task.difficulty >= 4:
+            reasons.append("High difficulty")
+        if task.importance >= 4:
+            reasons.append("High importance")
+        if urgency >= 3:
+            reasons.append("Deadline approaching")
+        if not is_manual:
+            if is_today and energy_level is not None:
+                if abs(task.difficulty - energy_level) <= 1:
+                    reasons.append("Good energy match")
+                elif task.difficulty > energy_level:
+                    reasons.append("Scheduled despite lower energy")
+                else:
+                    reasons.append("Lower complexity fits current energy")
+            elif not is_today:
+                reasons.append("Readiness unknown for future date")
+        if is_today and probability >= 0.7:
+            reasons.append("Strong completion likelihood")
+        elif is_today and probability < 0.4:
+            reasons.append("Model confidence is still modest")
+        return reasons[:4]
+
+
+# Active context and seams
+active_db_path: Path | None = None
+active_user_id: int = db.LEGACY_OWNER_ID
+
+_test_user_id_ctx: contextvars.ContextVar[int | None] = contextvars.ContextVar("_test_user_id_ctx", default=None)
+
+
+def get_active_db_path() -> Path:
+    global active_db_path
+    if active_db_path is not None:
+        return active_db_path
+    return db.get_default_db_path()
+
+
+def set_active_db_path(p: Path | str | None) -> None:
+    global active_db_path
+    active_db_path = Path(p).resolve() if p else None
+
+
+def init_state(db_path: Path | str | None = None) -> None:
+    target_path = Path(db_path).resolve() if db_path else db.get_default_db_path()
+    set_active_db_path(target_path)
+    db.init_db(target_path)
+
+
+@contextmanager
+def user_scope(user_id: int):
+    token = _test_user_id_ctx.set(user_id)
+    try:
+        yield
+    finally:
+        _test_user_id_ctx.reset(token)
+
+
+def get_current_user_id(request: Request = None) -> int:
+    if request is not None and (
+        os.getenv("DAYPLAN_TESTING") == "1"
+        or os.getenv("DAYPLAN_ENABLE_TEST_USER_HEADER") == "1"
+    ):
+        test_uid = request.headers.get("X-Test-User-Id")
+        if test_uid:
+            try:
+                return int(test_uid)
+            except ValueError:
+                pass
+    ctx_uid = _test_user_id_ctx.get()
+    if ctx_uid is not None:
+        return ctx_uid
+    return active_user_id
+
+
+def get_user_state(
+    request: Request = None,
+    user_id: int = Depends(get_current_user_id),
+    db_path: Path | str | None = None,
+) -> UserState:
+    if not isinstance(user_id, int):
+        uid = get_current_user_id(request)
+    else:
+        uid = user_id
+    return UserState.load(user_id=uid, db_path=db_path or get_active_db_path())
+
+
+# Backward-compatible static functions
+time_to_minutes = UserState.time_to_minutes
+minutes_to_time = UserState.minutes_to_time
+urgency_score = UserState.urgency_score
+energy_fit_score = UserState.energy_fit_score
+conflicts_with_reserved = UserState.conflicts_with_reserved
+build_reason_list = UserState.build_reason_list
+
+
+# Backward-compatible delegation functions
+def get_checkin_for_date(target_date: date) -> DailyCheckIn | None:
+    return get_user_state().get_checkin_for_date(target_date)
+
+
+def set_daily_checkin(checkin: DailyCheckIn) -> None:
+    get_user_state().set_daily_checkin(checkin)
+
+
+def assign_task_id(task: Task) -> None:
+    get_user_state().assign_task_id(task)
+
+
+def circadian_energy() -> int:
+    return get_user_state().circadian_energy()
+
+
+def wearable_energy() -> int:
+    return get_user_state().wearable_energy()
+
+
+def get_effective_energy() -> int:
+    return get_user_state().get_effective_energy()
+
+
+def add_availability_window(window: Availability) -> bool:
+    return get_user_state().add_availability_window(window)
+
+
+def conflicts_with_busy(start: int, end: int, schedule_date: date) -> bool:
+    return get_user_state().conflicts_with_busy(start, end, schedule_date)
+
+
+def get_merged_availability_intervals(schedule_date: date) -> list[tuple[int, int]]:
+    return get_user_state().get_merged_availability_intervals(schedule_date)
+
+
+def get_effective_time_blocks(horizon_dates: list[date] | None = None) -> list[TimeBlock]:
+    return get_user_state().get_effective_time_blocks(horizon_dates)
 
 
 def get_effective_time_blocks_for_date(target_date: date) -> list[TimeBlock]:
-    blocks_for_date = [b for b in time_blocks if b.date == target_date]
-    existing_keys = {
-        (b.start_time, b.end_time, b.type)
-        for b in blocks_for_date
-    }
-    date_str = str(target_date)
-    for rule in recurring_busy_rules:
-        rule_id = rule.get("id")
-        if rule_id is not None and (rule_id, date_str) in recurring_busy_exceptions:
-            continue
-        if target_date.weekday() in set(rule.get("weekdays", [])):
-            key = (rule["start_time"], rule["end_time"], rule.get("type", "busy"))
-            if key not in existing_keys:
-                existing_keys.add(key)
-                blocks_for_date.append(
-                    TimeBlock(
-                        date=target_date,
-                        start_time=rule["start_time"],
-                        end_time=rule["end_time"],
-                        type=rule.get("type", "busy"),
-                        is_recurring=True,
-                        recurring_rule_id=rule.get("id"),
-                    )
-                )
-    blocks_for_date.sort(key=lambda b: b.start_time)
-    return blocks_for_date
+    return get_user_state().get_effective_time_blocks_for_date(target_date)
 
 
 def get_free_intervals(schedule_date: date) -> list[tuple[int, int]]:
-    merged_availability = get_merged_availability_intervals(schedule_date)
-    if not merged_availability:
-        return []
-
-    raw_busy = [
-        (time_to_minutes(block.start_time), time_to_minutes(block.end_time))
-        for block in get_effective_time_blocks_for_date(schedule_date)
-        if block.type == "busy"
-    ]
-    merged_busy: list[tuple[int, int]] = []
-    for start, end in sorted(raw_busy):
-        if start >= end:
-            continue
-        if merged_busy and start <= merged_busy[-1][1]:
-            merged_busy[-1] = (merged_busy[-1][0], max(merged_busy[-1][1], end))
-        else:
-            merged_busy.append((start, end))
-
-    free_intervals: list[tuple[int, int]] = []
-    for win_start, win_end in merged_availability:
-        cursor = win_start
-        for b_start, b_end in merged_busy:
-            if b_end <= cursor or b_start >= win_end:
-                continue
-            if b_start > cursor:
-                free_intervals.append((cursor, min(b_start, win_end)))
-            cursor = max(cursor, min(b_end, win_end))
-            if cursor >= win_end:
-                break
-        if cursor < win_end:
-            free_intervals.append((cursor, win_end))
-
-    return free_intervals
+    return get_user_state().get_free_intervals(schedule_date)
 
 
 def interval_is_available(start: int, end: int, schedule_date: date) -> bool:
-    for free_start, free_end in get_free_intervals(schedule_date):
-        if free_start <= start and end <= free_end:
-            return True
-    return False
-
-
-def conflicts_with_reserved(start: int, end: int, reserved_intervals: list[tuple[int, int]] | None) -> bool:
-    if not reserved_intervals:
-        return False
-    for reserved_start, reserved_end in reserved_intervals:
-        if start < reserved_end and end > reserved_start:
-            return True
-    return False
+    return get_user_state().interval_is_available(start, end, schedule_date)
 
 
 def find_task_slot(task_duration: int, schedule_date: date, reserved_intervals: list[tuple[int, int]] | None = None) -> int | None:
-    for free_start, free_end in get_free_intervals(schedule_date):
-        start_candidate = free_start
-        while start_candidate + task_duration <= free_end:
-            candidate_end = start_candidate + task_duration
-            if not conflicts_with_reserved(start_candidate, candidate_end, reserved_intervals):
-                return start_candidate
-            start_candidate += 15
-    return None
+    return get_user_state().find_task_slot(task_duration, schedule_date, reserved_intervals)
 
 
 def available_minutes(schedule_date: date) -> int:
-    return sum(end - start for start, end in get_free_intervals(schedule_date))
+    return get_user_state().available_minutes(schedule_date)
 
 
-def build_reason_list(
-    task: Task,
-    energy_level: int | None = None,
-    urgency: int = 0,
-    probability: float = 0.5,
-    is_today: bool = True,
-    is_manual: bool = False,
-) -> list[str]:
-    reasons: list[str] = []
-    if is_manual:
-        reasons.append("Manual placement")
-    if task.difficulty >= 4:
-        reasons.append("High difficulty")
-    if task.importance >= 4:
-        reasons.append("High importance")
-    if urgency >= 3:
-        reasons.append("Deadline approaching")
-    if not is_manual:
-        if is_today and energy_level is not None:
-            if abs(task.difficulty - energy_level) <= 1:
-                reasons.append("Good energy match")
-            elif task.difficulty > energy_level:
-                reasons.append("Scheduled despite lower energy")
-            else:
-                reasons.append("Lower complexity fits current energy")
-        elif not is_today:
-            reasons.append("Readiness unknown for future date")
-    if is_today and probability >= 0.7:
-        reasons.append("Strong completion likelihood")
-    elif is_today and probability < 0.4:
-        reasons.append("Model confidence is still modest")
-    return reasons[:4]
-
-
-# Automatically initialize state on module import
-init_state()
+# Module-level __getattr__ for legacy property access (no mutable globals stored)
+def __getattr__(name: str) -> Any:
+    if name in (
+        "tasks", "current_energy", "feedback_data", "time_blocks",
+        "recurring_busy_rules", "recurring_busy_exceptions", "availability_windows",
+        "wearable_data", "next_task_id", "end_of_day", "manual_placements",
+        "daily_checkins",
+    ):
+        state = get_user_state()
+        return getattr(state, name)
+    raise AttributeError(f"module '{__name__}' has no attribute '{name}'")

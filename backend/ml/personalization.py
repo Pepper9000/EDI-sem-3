@@ -34,7 +34,7 @@ def train_model(feedback_data: list | None = None) -> Pipeline | None:
         Pipeline with StandardScaler and LogisticRegression, or None if
         training conditions are not met (at least 4 records and 2 distinct classes).
     """
-    data = feedback_data if feedback_data is not None else state_module.feedback_data
+    data = feedback_data if feedback_data is not None else state_module.get_user_state().feedback_data
     if len(data) < 4:
         return None
 
@@ -66,7 +66,7 @@ def evaluate_model(feedback_data: list | None = None) -> dict[str, Any]:
         Structured evaluation dictionary containing sample size, class distribution,
         Brier scores, accuracies, and honest status/limitations.
     """
-    data = feedback_data if feedback_data is not None else state_module.feedback_data
+    data = feedback_data if feedback_data is not None else state_module.get_user_state().feedback_data
     total_records = len(data)
 
     y_all = [1 if f.completed else 0 for f in data]

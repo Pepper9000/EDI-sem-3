@@ -1,7 +1,7 @@
 from pathlib import Path
 import os
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -13,6 +13,7 @@ from routes.readiness import router as readiness_router
 from routes.settings import router as settings_router
 from routes.tasks import router as tasks_router
 from services.scheduler import generate_schedule_payload
+from services.state import UserState, get_user_state
 
 app = FastAPI(title="Chronos", version="1.0.0")
 
@@ -54,5 +55,5 @@ def favicon():
 
 
 @app.get("/schedule")
-def generate_schedule(date: str | None = None):
-    return generate_schedule_payload(target_date_str=date)
+def generate_schedule(date: str | None = None, user_state: UserState = Depends(get_user_state)):
+    return generate_schedule_payload(target_date_str=date, user_state=user_state)

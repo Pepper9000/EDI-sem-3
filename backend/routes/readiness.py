@@ -1,10 +1,10 @@
 from datetime import datetime, date as dt_date
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from models.schemas import DailyCheckIn
 from services import db
-from services import state as state_module
 from services.readiness import calculate_readiness
+from services.state import UserState, get_user_state
 
 router = APIRouter()
 
@@ -56,7 +56,7 @@ def parse_sleep_interval(
 
 
 @router.post("/readiness")
-def record_daily_checkin(checkin: DailyCheckIn):
+def record_daily_checkin(checkin: DailyCheckIn, user_state: UserState = Depends(get_user_state)):
     if checkin.sleep_start and checkin.sleep_end:
         duration_hours, wake_date = parse_sleep_interval(checkin.sleep_start, checkin.sleep_end)
         checkin.sleep_hours = duration_hours
@@ -68,17 +68,17 @@ def record_daily_checkin(checkin: DailyCheckIn):
         )
 
     try:
-        db.save_daily_checkin(checkin, db_path=state_module.active_db_path)
+        db.save_daily_checkin(checkin, user_id=user_state.user_id, db_path=user_state.db_path)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
 
     # Sync state
-    state_module.set_daily_checkin(checkin)
+    user_state.set_daily_checkin(checkin)
 
     if checkin.date == dt_date.today():
         try:
             db.set_setting(
-                "current_energy", str(checkin.energy), db_path=state_module.active_db_path
+                "current_energy", str(checkin.energy), user_id=user_state.user_id, db_path=user_state.db_path
             )
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
@@ -98,7 +98,7 @@ def record_daily_checkin(checkin: DailyCheckIn):
 
 
 @router.get("/readiness")
-def get_readiness(date: str | None = Query(default=None)):
+def get_readiness(date: str | None = Query(default=None), user_state: UserState = Depends(get_user_state)):
     if date:
         try:
             target_date = dt_date.fromisoformat(date)
@@ -109,7 +109,7 @@ def get_readiness(date: str | None = Query(default=None)):
     else:
         target_date = dt_date.today()
 
-    checkin = state_module.get_checkin_for_date(target_date)
+    checkin = user_state.get_checkin_for_date(target_date)
 
     if checkin is not None:
         readiness = calculate_readiness(
@@ -128,7 +128,7 @@ def get_readiness(date: str | None = Query(default=None)):
     # If no explicit check-in exists but target is today, return readiness from current energy
     if target_date == dt_date.today():
         readiness = calculate_readiness(
-            energy=state_module.current_energy,
+            energy=user_state.current_energy,
             sleep_hours=None,
             sleep_quality=None,
         )
@@ -138,7 +138,7 @@ def get_readiness(date: str | None = Query(default=None)):
             "date": str(target_date),
             "checkin": {
                 "date": str(target_date),
-                "energy": state_module.current_energy,
+                "energy": user_state.current_energy,
                 "sleep_hours": None,
                 "sleep_quality": None,
             },
@@ -167,11 +167,11 @@ def get_readiness(date: str | None = Query(default=None)):
 
 
 @router.get("/readiness/history")
-def get_readiness_history():
+def get_readiness_history(user_state: UserState = Depends(get_user_state)):
     return {
         "status": "ok",
         "checkins": sorted(
-            state_module.daily_checkins.values(),
+            user_state.daily_checkins.values(),
             key=lambda c: c.date,
             reverse=True,
         ),

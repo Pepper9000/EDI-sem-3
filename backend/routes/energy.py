@@ -1,53 +1,53 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
 from models.schemas import Energy, WearableData
 from services import db
-from services import state as state_module
+from services.state import UserState, get_user_state
 
 router = APIRouter()
 
 
 @router.post("/energy")
-def set_energy(energy: Energy):
+def set_energy(energy: Energy, user_state: UserState = Depends(get_user_state)):
     try:
         db.set_setting(
-            "current_energy", str(energy.level), db_path=state_module.active_db_path
+            "current_energy", str(energy.level), user_id=user_state.user_id, db_path=user_state.db_path
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
-    state_module.current_energy = energy.level
-    return {"message": "Energy level updated", "energy": state_module.current_energy}
+    user_state.current_energy = energy.level
+    return {"message": "Energy level updated", "energy": user_state.current_energy}
 
 
 @router.get("/energy")
-def get_energy():
-    return {"energy": state_module.current_energy}
+def get_energy(user_state: UserState = Depends(get_user_state)):
+    return {"energy": user_state.current_energy}
 
 
 @router.post("/wearable-data")
-def add_wearable_data(data: WearableData):
+def add_wearable_data(data: WearableData, user_state: UserState = Depends(get_user_state)):
     try:
         db.set_setting(
-            "wearable_data", data.model_dump_json(), db_path=state_module.active_db_path
+            "wearable_data", data.model_dump_json(), user_id=user_state.user_id, db_path=user_state.db_path
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
-    state_module.wearable_data = data
-    return {"message": "Wearable data received successfully", "data": state_module.wearable_data}
+    user_state.wearable_data = data
+    return {"message": "Wearable data received successfully", "data": user_state.wearable_data}
 
 
 @router.get("/wearable-data")
-def get_wearable_data():
-    if state_module.wearable_data is None:
+def get_wearable_data(user_state: UserState = Depends(get_user_state)):
+    if user_state.wearable_data is None:
         return {"message": "No wearable data available"}
-    return state_module.wearable_data
+    return user_state.wearable_data
 
 
 @router.get("/biological-state")
-def biological_state():
+def biological_state(user_state: UserState = Depends(get_user_state)):
     return {
-        "manual_energy": state_module.current_energy,
-        "circadian_energy": state_module.circadian_energy(),
-        "wearable_energy": state_module.wearable_energy(),
-        "effective_energy": state_module.get_effective_energy(),
+        "manual_energy": user_state.current_energy,
+        "circadian_energy": user_state.circadian_energy(),
+        "wearable_energy": user_state.wearable_energy(),
+        "effective_energy": user_state.get_effective_energy(),
     }

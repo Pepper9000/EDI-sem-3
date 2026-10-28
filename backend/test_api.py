@@ -16,6 +16,7 @@ client = TestClient(app)
 def use_temp_sqlite_db(tmp_path, monkeypatch):
     test_db = tmp_path / "test_dayplan.db"
     monkeypatch.setenv("DAYPLAN_DB_PATH", str(test_db))
+    monkeypatch.setenv("DAYPLAN_TESTING", "1")
     state_module.init_state(test_db)
     yield
 
@@ -4661,3 +4662,258 @@ def test_tenant_aware_isolation_and_scoping(tmp_path):
     assert len(u1_data["recurring_busy_rules"]) == 1
     assert len(u1_data["recurring_busy_exceptions"]) == 1
     assert len(u1_data["daily_checkins"]) == 1
+
+
+def test_per_request_state_isolation_two_users_via_api(tmp_path):
+    test_db = tmp_path / "per_request_isolation.db"
+    db.init_db(test_db)
+    state_module.init_state(test_db)
+
+    # User 1 is 1 (legacy_owner), create User 2 (alice)
+    user2_id = db.create_user(username="alice", email="alice@test.local", db_path=test_db)
+    assert user2_id == 2
+
+    h1 = {"X-Test-User-Id": "1"}
+    h2 = {"X-Test-User-Id": "2"}
+
+    tomorrow = (date.today() + timedelta(days=1)).isoformat()
+
+    # 1. Identical availability and busy-blocks can exist for both users without conflict
+    res1_avail = client.post("/availability", json={"date": tomorrow, "start_time": "09:00", "end_time": "17:00"}, headers=h1)
+    res2_avail = client.post("/availability", json={"date": tomorrow, "start_time": "09:00", "end_time": "17:00"}, headers=h2)
+    assert res1_avail.status_code == 200
+    assert res2_avail.status_code == 200
+    assert "added successfully" in res1_avail.json()["message"]
+    assert "added successfully" in res2_avail.json()["message"]
+
+    res1_tb = client.post("/time-blocks", json={"date": tomorrow, "start_time": "12:00", "end_time": "13:00", "type": "busy"}, headers=h1)
+    res2_tb = client.post("/time-blocks", json={"date": tomorrow, "start_time": "12:00", "end_time": "13:00", "type": "busy"}, headers=h2)
+    assert res1_tb.status_code == 200
+    assert res2_tb.status_code == 200
+
+    # 2. Tasks, completion states, placements, settings and readiness check-ins remain independent
+    t1_res = client.post("/tasks", json={"name": "U1 Secret Task", "difficulty": 4, "duration": 60, "importance": 5}, headers=h1)
+    t2_res = client.post("/tasks", json={"name": "U2 Public Task", "difficulty": 2, "duration": 30, "importance": 2}, headers=h2)
+    assert t1_res.status_code == 200
+    assert t2_res.status_code == 200
+    t1_id = t1_res.json()["task"]["id"]
+    t2_id = t2_res.json()["task"]["id"]
+
+    # Verify task isolation on GET /tasks
+    u1_tasks = client.get("/tasks", headers=h1).json()
+    u2_tasks = client.get("/tasks", headers=h2).json()
+    assert len(u1_tasks) == 1 and u1_tasks[0]["name"] == "U1 Secret Task"
+    assert len(u2_tasks) == 1 and u2_tasks[0]["name"] == "U2 Public Task"
+
+    # Task completion isolation
+    comp_res = client.patch(f"/tasks/{t1_id}/completion", json={"completed": True}, headers=h1)
+    assert comp_res.status_code == 200
+    assert client.get("/tasks", headers=h1).json()[0]["completed"] is True
+    assert client.get("/tasks", headers=h2).json()[0]["completed"] is False
+
+    # Manual placement isolation
+    resched_res2 = client.post(f"/tasks/{t2_id}/reschedule", json={"date": tomorrow, "start_time": "10:00"}, headers=h2)
+    assert resched_res2.status_code == 200
+    # User 1 cannot reschedule User 2's task
+    resched_cross = client.post(f"/tasks/{t2_id}/reschedule", json={"date": tomorrow, "start_time": "10:00"}, headers=h1)
+    assert resched_cross.status_code == 400 or resched_cross.status_code == 404
+
+    # Settings isolation
+    client.put("/settings", json={"end_of_day": "20:30"}, headers=h1)
+    client.put("/settings", json={"end_of_day": "23:00"}, headers=h2)
+    assert client.get("/settings", headers=h1).json()["end_of_day"] == "20:30"
+    assert client.get("/settings", headers=h2).json()["end_of_day"] == "23:00"
+
+    # Readiness check-ins isolation
+    today_iso = date.today().isoformat()
+    client.post("/readiness", json={"date": today_iso, "energy": 5, "sleep_hours": 8.0, "sleep_quality": 5}, headers=h1)
+    client.post("/readiness", json={"date": today_iso, "energy": 2, "sleep_hours": 4.0, "sleep_quality": 2}, headers=h2)
+    u1_readiness = client.get("/readiness", headers=h1).json()
+    u2_readiness = client.get("/readiness", headers=h2).json()
+    assert u1_readiness["checkin"]["energy"] == 5
+    assert u1_readiness["readiness"]["score"] == 100.0
+    assert u2_readiness["checkin"]["energy"] == 2
+    assert u2_readiness["readiness"]["score"] < 40.0
+
+    # 3. Recurring busy rules and exceptions do not affect another user
+    r1_res = client.post("/time-blocks/weekly", json={"weekdays": [0, 2, 4], "start_time": "14:00", "end_time": "15:00"}, headers=h1)
+    r2_res = client.post("/time-blocks/weekly", json={"weekdays": [0, 2, 4], "start_time": "14:00", "end_time": "15:00"}, headers=h2)
+    rule1_id = r1_res.json()["rule"]["id"]
+    rule2_id = r2_res.json()["rule"]["id"]
+    assert rule1_id != rule2_id
+
+    # Find the next Wednesday in horizon to remove occurrence for User 1 only
+    planning_start = date.today()
+    horizon = [planning_start + timedelta(days=i) for i in range(7)]
+    wed_date = next((d for d in horizon if d.weekday() == 2), None)
+    if wed_date:
+        wed_iso = wed_date.isoformat()
+        del_exc_res = client.delete(
+            f"/time-blocks/block?date={wed_iso}&start_time=14:00&end_time=15:00&rule_id={rule1_id}",
+            headers=h1,
+        )
+        assert del_exc_res.status_code == 200
+
+        # User 1's time blocks on Wednesday do not contain 14:00 block
+        u1_blocks = client.get("/time-blocks", headers=h1).json()
+        assert not any(b["date"] == wed_iso and b["start_time"] == "14:00" for b in u1_blocks)
+
+        # User 2's time blocks on Wednesday MUST still contain 14:00 block
+        u2_blocks = client.get("/time-blocks", headers=h2).json()
+        assert any(b["date"] == wed_iso and b["start_time"] == "14:00" for b in u2_blocks)
+
+    # 4. Feedback and ML evaluation use only the relevant user's records
+    for i, comp in enumerate([True, False, True, False]):
+        client.post(
+            "/feedback",
+            json={
+                "task_name": f"U1 Task {i}",
+                "energy": 3,
+                "difficulty": 3,
+                "duration": 30,
+                "completed": comp,
+            },
+            headers=h1,
+        )
+
+    u1_ml = client.get("/ml-status", headers=h1).json()
+    u2_ml = client.get("/ml-status", headers=h2).json()
+    assert u1_ml["status"] == "ready"
+    assert u1_ml["can_train"] is True
+    assert u1_ml["feedback_records"] == 4
+
+    assert u2_ml["status"] == "collecting_feedback"
+    assert u2_ml["can_train"] is False
+    assert u2_ml["feedback_records"] == 0
+
+    # 5. Schedule generation returns only the state associated with the request
+    u1_sched = client.get("/schedule", headers=h1).json()
+    u2_sched = client.get("/schedule", headers=h2).json()
+    assert u1_sched["current_energy"] == 5
+    assert u1_sched["end_of_day"] == "20:30"
+    assert u2_sched["current_energy"] == 2
+    assert u2_sched["end_of_day"] == "23:00"
+
+    # 6. Clearing User 2's records leaves User 1 completely untouched
+    client.delete("/tasks", headers=h2)
+    client.delete("/time-blocks", headers=h2)
+    client.delete("/availability", headers=h2)
+    client.delete("/feedback", headers=h2)
+
+    assert len(client.get("/tasks", headers=h2).json()) == 0
+    assert len(client.get("/time-blocks", headers=h2).json()) == 0
+    assert len(client.get("/availability", headers=h2).json()) == 0
+    assert len(client.get("/feedback", headers=h2).json()) == 0
+
+    # User 1 remains 100% intact
+    assert len(client.get("/tasks", headers=h1).json()) == 1
+    assert len(client.get("/availability", headers=h1).json()) == 1
+    assert len(client.get("/feedback", headers=h1).json()) == 4
+    assert len(client.get("/time-blocks/recurring", headers=h1).json()) == 1
+
+
+def test_concurrent_multi_user_requests_isolation(tmp_path):
+    import concurrent.futures
+
+    test_db = tmp_path / "concurrent_isolation.db"
+    db.init_db(test_db)
+    state_module.init_state(test_db)
+
+    # Ensure user 2 exists
+    user2_id = db.create_user(username="bob", email="bob@test.local", db_path=test_db)
+    assert user2_id == 2
+
+    errors = []
+
+    def perform_request(i: int):
+        user_num = 1 if (i % 2 == 0) else 2
+        prefix = f"U{user_num}-Task-{i}"
+        headers = {"X-Test-User-Id": str(user_num)}
+
+        # Add task
+        add_res = client.post(
+            "/tasks",
+            json={"name": prefix, "difficulty": 3, "duration": 30, "importance": 3},
+            headers=headers,
+        )
+        if add_res.status_code != 200:
+            return f"User {user_num} task add failed: {add_res.text}"
+
+        # Fetch tasks
+        list_res = client.get("/tasks", headers=headers)
+        if list_res.status_code != 200:
+            return f"User {user_num} task list failed: {list_res.text}"
+
+        tasks = list_res.json()
+        other_prefix = "U2-" if user_num == 1 else "U1-"
+        for t in tasks:
+            if t["name"].startswith(other_prefix):
+                return f"Leaked task from other user! Found {t['name']} in User {user_num}'s list."
+        return None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+        futures = [executor.submit(perform_request, i) for i in range(40)]
+        for f in concurrent.futures.as_completed(futures):
+            res = f.result()
+            if res is not None:
+                errors.append(res)
+
+    assert errors == []
+
+
+def test_fastapi_dependency_overrides_seam(tmp_path):
+    test_db = tmp_path / "dep_override.db"
+    db.init_db(test_db)
+    state_module.init_state(test_db)
+
+    user2_id = db.create_user(username="charlie", email="charlie@test.local", db_path=test_db)
+    assert user2_id == 2
+
+    # Add task for user 2 directly via DB
+    db.add_task(
+        Task(id=201, name="Charlie Special Task", difficulty=2, duration=45, importance=3),
+        user_id=2,
+        db_path=test_db,
+    )
+
+    from services.state import get_current_user_id
+
+    # Inject dependency override for get_current_user_id
+    app.dependency_overrides[get_current_user_id] = lambda: 2
+    try:
+        # Request with NO headers at all
+        res = client.get("/tasks")
+        assert res.status_code == 200
+        tasks = res.json()
+        assert len(tasks) == 1
+        assert tasks[0]["name"] == "Charlie Special Task"
+    finally:
+        app.dependency_overrides.pop(get_current_user_id, None)
+
+    # After clearing override, default legacy owner (1) has 0 tasks
+    res_default = client.get("/tasks")
+    assert res_default.status_code == 200
+    assert len(res_default.json()) == 0
+
+
+def test_internal_user_scope_context_manager(tmp_path):
+    test_db = tmp_path / "user_scope.db"
+    db.init_db(test_db)
+    state_module.init_state(test_db)
+
+    user2_id = db.create_user(username="david", email="david@test.local", db_path=test_db)
+    assert user2_id == 2
+
+    from services.state import user_scope, get_user_state
+
+    # Legacy owner default
+    state_default = get_user_state()
+    assert state_default.user_id == 1
+
+    with user_scope(2):
+        state_u2 = get_user_state()
+        assert state_u2.user_id == 2
+
+    # Restores to default
+    state_after = get_user_state()
+    assert state_after.user_id == 1

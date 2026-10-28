@@ -1,44 +1,44 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
 from ml.personalization import evaluate_model, train_model
 from models.schemas import Feedback
 from services import db
-from services import state as state_module
 from services.insights import calculate_productivity_insights
+from services.state import UserState, get_user_state
 
 router = APIRouter()
 
 
 @router.post("/feedback")
-def add_feedback(feedback: Feedback):
+def add_feedback(feedback: Feedback, user_state: UserState = Depends(get_user_state)):
     try:
-        db.add_feedback(feedback, db_path=state_module.active_db_path)
+        db.add_feedback(feedback, user_id=user_state.user_id, db_path=user_state.db_path)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
-    state_module.feedback_data.append(feedback)
+    user_state.feedback_data.append(feedback)
     return {"message": "Feedback recorded successfully", "feedback": feedback}
 
 
 @router.get("/feedback")
-def get_feedback():
-    return state_module.feedback_data
+def get_feedback(user_state: UserState = Depends(get_user_state)):
+    return user_state.feedback_data
 
 
 @router.delete("/feedback")
-def clear_feedback():
+def clear_feedback(user_state: UserState = Depends(get_user_state)):
     try:
-        db.clear_feedback(db_path=state_module.active_db_path)
+        db.clear_feedback(user_id=user_state.user_id, db_path=user_state.db_path)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
-    state_module.feedback_data.clear()
+    user_state.feedback_data.clear()
     return {"message": "All feedback cleared"}
 
 
 @router.get("/ml-status")
-def get_ml_status():
-    model = train_model()
-    feedback_count = len(state_module.feedback_data)
-    eval_result = evaluate_model(state_module.feedback_data)
+def get_ml_status(user_state: UserState = Depends(get_user_state)):
+    model = train_model(user_state.feedback_data)
+    feedback_count = len(user_state.feedback_data)
+    eval_result = evaluate_model(user_state.feedback_data)
 
     if model is not None:
         return {
@@ -65,11 +65,14 @@ def get_ml_status():
 
 
 @router.get("/ml/evaluation")
-def get_ml_evaluation():
-    return evaluate_model(state_module.feedback_data)
+def get_ml_evaluation(user_state: UserState = Depends(get_user_state)):
+    return evaluate_model(user_state.feedback_data)
 
 
 @router.get("/productivity-insights")
 @router.get("/feedback/insights")
-def get_productivity_insights():
-    return calculate_productivity_insights(state_module.feedback_data)
+def get_productivity_insights(user_state: UserState = Depends(get_user_state)):
+    return calculate_productivity_insights(
+        user_state.feedback_data,
+        checkins=list(user_state.daily_checkins.values()),
+    )
