@@ -61,4 +61,4 @@ backend/data/
 !backend/main.py
 !backend/test_api.py
 !backend/frontend/index.html
-!README.md/deep-research-report.md
+!docs/deep-research-specification/deep-research-report.md
