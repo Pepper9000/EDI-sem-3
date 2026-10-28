@@ -3258,3 +3258,294 @@ def test_manual_reschedule_conflicting_with_busy_block_is_rejected():
     })
     assert res.status_code == 400
     assert "busy block" in res.json()["detail"].lower()
+
+
+def test_ml_pipeline_uses_standard_scaler_and_logistic_regression():
+    from ml.personalization import train_model
+    from sklearn.pipeline import Pipeline
+    from sklearn.preprocessing import StandardScaler
+    from sklearn.linear_model import LogisticRegression
+    from models.schemas import Feedback
+
+    synthetic_feedback = [
+        Feedback(task_name="Task A", energy=4, difficulty=3, duration=45, completed=True),
+        Feedback(task_name="Task B", energy=2, difficulty=5, duration=90, completed=False),
+        Feedback(task_name="Task C", energy=5, difficulty=1, duration=30, completed=True),
+        Feedback(task_name="Task D", energy=1, difficulty=4, duration=60, completed=False),
+    ]
+
+    pipe = train_model(synthetic_feedback)
+    assert pipe is not None
+    assert isinstance(pipe, Pipeline)
+    assert "scaler" in pipe.named_steps
+    assert isinstance(pipe.named_steps["scaler"], StandardScaler)
+    assert "classifier" in pipe.named_steps
+    assert isinstance(pipe.named_steps["classifier"], LogisticRegression)
+
+    # Scaling was fitted on training data: mean_ and scale_ exist
+    scaler = pipe.named_steps["scaler"]
+    assert len(scaler.mean_) == 3
+    assert len(scaler.scale_) == 3
+    # Check that predict_proba works
+    prob = pipe.predict_proba([[3.0, 3.0, 45.0]])
+    assert prob.shape == (1, 2)
+    assert 0.0 <= prob[0][1] <= 1.0
+
+
+def test_ml_pipeline_scaling_isolated_per_cv_fold(monkeypatch):
+    """Verify that Leave-One-Out Cross-Validation fits StandardScaler independently on training folds."""
+    from ml.personalization import evaluate_model
+    from models.schemas import Feedback
+    from sklearn.preprocessing import StandardScaler
+
+    fitted_means = []
+    original_fit = StandardScaler.fit
+
+    def tracking_fit(self, X, y=None, **kwargs):
+        res = original_fit(self, X, y, **kwargs)
+        fitted_means.append(tuple(self.mean_))
+        return res
+
+    monkeypatch.setattr(StandardScaler, "fit", tracking_fit)
+
+    synthetic_feedback = [
+        Feedback(task_name=f"T{i}", energy=3, difficulty=3, duration=30 + i * 10, completed=bool(i % 2))
+        for i in range(10)
+    ]
+
+    res = evaluate_model(synthetic_feedback)
+    assert res["evaluation_status"] == "evaluated"
+    assert res["sample_size"] == 10
+    assert len(fitted_means) == 10
+    unique_means = set(fitted_means)
+    assert len(unique_means) == 10, "Scaler mean should vary across folds as each observation is held out"
+    assert isinstance(res["model_brier_score"], float)
+    assert isinstance(res["baseline_brier_score"], float)
+
+
+def test_ml_training_safely_handles_sparse_and_single_class_data():
+    from ml.personalization import train_model
+    from models.schemas import Feedback
+
+    # 0 records
+    assert train_model([]) is None
+
+    # Fewer than 4 records
+    sparse = [Feedback(task_name="T1", energy=3, difficulty=2, duration=30, completed=True)]
+    assert train_model(sparse) is None
+
+    # 4 records but single class (all True)
+    single_class_true = [
+        Feedback(task_name=f"T{i}", energy=3, difficulty=2, duration=30, completed=True)
+        for i in range(4)
+    ]
+    assert train_model(single_class_true) is None
+
+    # 4 records but single class (all False)
+    single_class_false = [
+        Feedback(task_name=f"T{i}", energy=3, difficulty=2, duration=30, completed=False)
+        for i in range(4)
+    ]
+    assert train_model(single_class_false) is None
+
+
+def test_ml_evaluation_gated_by_sample_size_and_class_diversity():
+    from ml.personalization import evaluate_model
+    from models.schemas import Feedback
+
+    # 9 records (less than 10)
+    data_9 = [
+        Feedback(task_name=f"T{i}", energy=3, difficulty=2, duration=30, completed=bool(i % 2))
+        for i in range(9)
+    ]
+    res_9 = evaluate_model(data_9)
+    assert res_9["evaluation_status"] == "insufficient_sample"
+    assert res_9["data_status"] == "insufficient_sample"
+    assert res_9["sample_size"] == 9
+    assert res_9["model_brier_score"] is None
+    assert "minimum sample size of 10" in res_9["message"]
+
+    # 12 records but only 1 negative class
+    data_11_true = [
+        Feedback(task_name=f"T{i}", energy=3, difficulty=2, duration=30, completed=True)
+        for i in range(11)
+    ] + [Feedback(task_name="T_neg", energy=1, difficulty=5, duration=90, completed=False)]
+    res_div = evaluate_model(data_11_true)
+    assert res_div["evaluation_status"] == "insufficient_class_diversity"
+    assert res_div["data_status"] == "insufficient_class_diversity"
+    assert res_div["sample_size"] == 12
+    assert res_div["positive_class_count"] == 11
+    assert res_div["negative_class_count"] == 1
+    assert res_div["model_brier_score"] is None
+    assert "At least 2 completed and 2 not-completed" in res_div["message"]
+
+
+def test_ml_evaluation_loocv_brier_score_and_baseline_calculation():
+    from ml.personalization import evaluate_model
+    from models.schemas import Feedback
+
+    # Synthetic fixture with 12 samples (7 completed, 5 not completed)
+    synthetic = [
+        Feedback(task_name=f"Task_{i}", energy=4, difficulty=2, duration=30, completed=True)
+        for i in range(7)
+    ] + [
+        Feedback(task_name=f"Task_{i+7}", energy=1, difficulty=5, duration=90, completed=False)
+        for i in range(5)
+    ]
+
+    res = evaluate_model(synthetic)
+    assert res["evaluation_status"] == "evaluated"
+    assert res["data_status"] == "sufficient_sample"
+    assert res["sample_size"] == 12
+    assert res["positive_class_count"] == 7
+    assert res["negative_class_count"] == 5
+    assert res["class_distribution"] == {"completed": 7, "not_completed": 5}
+
+    assert 0.0 <= res["model_brier_score"] <= 1.0
+    assert 0.0 <= res["baseline_brier_score"] <= 1.0
+    assert 0.0 <= res["model_accuracy"] <= 1.0
+    assert 0.0 <= res["baseline_accuracy"] <= 1.0
+    assert 0.0 <= res["model_balanced_accuracy"] <= 1.0
+    assert 0.0 <= res["baseline_balanced_accuracy"] <= 1.0
+    assert res["brier_score_improved"] == (res["model_brier_score"] < res["baseline_brier_score"])
+    assert "Leave-One-Out Cross-Validation" in res["message"]
+    assert "limitations" in res
+
+
+def test_ml_evaluation_endpoint_get():
+    client.delete("/feedback")
+
+    # With empty feedback
+    res_empty = client.get("/ml/evaluation")
+    assert res_empty.status_code == 200
+    data_empty = res_empty.json()
+    assert data_empty["evaluation_status"] == "insufficient_sample"
+    assert data_empty["sample_size"] == 0
+
+    # Add 12 synthetic feedback entries via POST /feedback
+    for i in range(12):
+        client.post("/feedback", json={
+            "task_name": f"Synthetic Task {i}",
+            "energy": 4 if i < 8 else 1,
+            "difficulty": 2 if i < 8 else 5,
+            "duration": 30 if i < 8 else 60,
+            "completed": (i < 8),
+        })
+
+    res_eval = client.get("/ml/evaluation")
+    assert res_eval.status_code == 200
+    data_eval = res_eval.json()
+    assert data_eval["evaluation_status"] == "evaluated"
+    assert data_eval["sample_size"] == 12
+    assert data_eval["positive_class_count"] == 8
+    assert data_eval["negative_class_count"] == 4
+    assert isinstance(data_eval["model_brier_score"], float)
+    assert isinstance(data_eval["baseline_brier_score"], float)
+
+
+def test_ml_status_endpoint_distinguishes_training_and_evaluation():
+    client.delete("/feedback")
+
+    # 0 feedback
+    st0 = client.get("/ml-status").json()
+    assert st0["status"] == "collecting_feedback"
+    assert st0["can_train"] is False
+    assert st0["can_evaluate"] is False
+    assert st0["evaluation_status"] == "insufficient_sample"
+
+    # Add 4 records (trainable, but not evaluable)
+    for i in range(4):
+        client.post("/feedback", json={
+            "task_name": f"Task {i}",
+            "energy": 3,
+            "difficulty": 3,
+            "duration": 45,
+            "completed": (i < 3),
+        })
+
+    st4 = client.get("/ml-status").json()
+    assert st4["status"] == "ready"
+    assert st4["can_train"] is True
+    assert st4["can_evaluate"] is False
+    assert st4["evaluation_status"] == "insufficient_sample"
+
+    # Add 8 more (now 12 total, with 9 completed and 3 not completed)
+    for i in range(4, 12):
+        client.post("/feedback", json={
+            "task_name": f"Task {i}",
+            "energy": 4 if i < 10 else 2,
+            "difficulty": 2 if i < 10 else 4,
+            "duration": 30,
+            "completed": (i < 10),
+        })
+
+    st12 = client.get("/ml-status").json()
+    assert st12["status"] == "ready"
+    assert st12["can_train"] is True
+    assert st12["can_evaluate"] is True
+    assert st12["evaluation_status"] == "evaluated"
+
+
+def test_ml_evaluation_does_not_mutate_database():
+    from services import db
+    db_path = state_module.active_db_path
+
+    # Initial state
+    state_before = db.load_all(db_path=db_path)
+    counts_before = {k: len(v) if isinstance(v, (list, dict)) else 1 for k, v in state_before.items()}
+
+    # Call /ml/evaluation multiple times
+    for _ in range(5):
+        res = client.get("/ml/evaluation")
+        assert res.status_code == 200
+
+    state_after = db.load_all(db_path=db_path)
+    counts_after = {k: len(v) if isinstance(v, (list, dict)) else 1 for k, v in state_after.items()}
+
+    assert counts_before == counts_after
+
+
+def test_scheduler_fallback_continues_to_work_with_scaled_pipeline():
+    client.delete("/tasks")
+    client.delete("/availability")
+    client.delete("/feedback")
+
+    today_str = date.today().isoformat()
+    client.post("/availability", json={
+        "date": today_str,
+        "start_time": "09:00",
+        "end_time": "12:00",
+    })
+    client.post("/tasks", json={
+        "name": "Pipeline Task",
+        "difficulty": 3,
+        "duration": 60,
+        "importance": 4,
+        "deadline": today_str,
+    })
+
+    # Schedule without ML
+    res = client.get("/schedule")
+    assert res.status_code == 200
+    sched = res.json()["schedule"]
+    assert len(sched) >= 1
+    assert sched[0]["task"] == "Pipeline Task"
+    assert sched[0]["predicted_success"] is None
+
+    # Now add 4 feedback records to train scaled pipeline
+    for i in range(4):
+        client.post("/feedback", json={
+            "task_name": f"FB {i}",
+            "energy": 3 + (i % 2),
+            "difficulty": 2 + (i % 3),
+            "duration": 45,
+            "completed": (i % 2 == 0),
+        })
+
+    res2 = client.get("/schedule")
+    assert res2.status_code == 200
+    sched2 = res2.json()["schedule"]
+    assert len(sched2) >= 1
+    assert sched2[0]["task"] == "Pipeline Task"
+    assert isinstance(sched2[0]["predicted_success"], float)
+    assert 0.0 <= sched2[0]["predicted_success"] <= 1.0

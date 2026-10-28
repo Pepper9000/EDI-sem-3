@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException
 
-from ml.personalization import train_model
+from ml.personalization import evaluate_model, train_model
 from models.schemas import Feedback
 from services import db
 from services import state as state_module
@@ -38,6 +38,8 @@ def clear_feedback():
 def get_ml_status():
     model = train_model()
     feedback_count = len(state_module.feedback_data)
+    eval_result = evaluate_model(state_module.feedback_data)
+
     if model is not None:
         return {
             "status": "ready",
@@ -45,6 +47,9 @@ def get_ml_status():
             "model_status": "Ready",
             "learning_signal": "Task completion prediction",
             "message": "The current model can use feedback to predict whether a task is likely to be completed.",
+            "can_train": True,
+            "can_evaluate": eval_result["evaluation_status"] == "evaluated",
+            "evaluation_status": eval_result["evaluation_status"],
         }
 
     return {
@@ -53,11 +58,18 @@ def get_ml_status():
         "model_status": "Collecting feedback",
         "learning_signal": "Task completion prediction",
         "message": "Collecting feedback. The model needs more varied feedback before training.",
+        "can_train": False,
+        "can_evaluate": False,
+        "evaluation_status": eval_result["evaluation_status"],
     }
+
+
+@router.get("/ml/evaluation")
+def get_ml_evaluation():
+    return evaluate_model(state_module.feedback_data)
 
 
 @router.get("/productivity-insights")
 @router.get("/feedback/insights")
 def get_productivity_insights():
     return calculate_productivity_insights(state_module.feedback_data)
-
