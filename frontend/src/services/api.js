@@ -47,6 +47,7 @@ const api = {
   createTask: (task) => request('/tasks', { method: 'POST', body: JSON.stringify(task) }),
   updateTask: (taskId, task) => request(`/tasks/${taskId}`, { method: 'PUT', body: JSON.stringify(task) }),
   deleteTask: (taskId) => request(`/tasks/${taskId}`, { method: 'DELETE' }),
+  setTaskCompletion: (taskId, completed) => request(`/tasks/${taskId}/completion`, { method: 'PATCH', body: JSON.stringify({ completed }) }),
   getAvailability: () => request('/availability'),
   addAvailability: async (window) => {
     const payload = await request('/availability', {

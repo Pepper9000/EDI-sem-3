@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException
 
-from models.schemas import RescheduleTaskRequest, Task, UpdateTaskRequest
+from models.schemas import RescheduleTaskRequest, Task, TaskCompletionRequest, UpdateTaskRequest
 from services import db
 from services import state as state_module
 from services.scheduler import validate_task_reschedule, validate_task_update_placement
@@ -38,6 +38,7 @@ def update_task(task_id: int, request: UpdateTaskRequest):
     if not is_valid:
         raise HTTPException(status_code=409, detail=conflict_reason)
 
+    new_completed = request.completed if request.completed is not None else existing_task.completed
     updated_task = Task(
         id=task_id,
         name=request.name,
@@ -45,6 +46,7 @@ def update_task(task_id: int, request: UpdateTaskRequest):
         duration=request.duration,
         importance=request.importance,
         deadline=request.deadline,
+        completed=new_completed,
     )
 
     try:
@@ -57,8 +59,43 @@ def update_task(task_id: int, request: UpdateTaskRequest):
     existing_task.duration = request.duration
     existing_task.importance = request.importance
     existing_task.deadline = request.deadline
+    existing_task.completed = new_completed
+    if new_completed and task_id in state_module.manual_placements:
+        state_module.manual_placements.pop(task_id, None)
 
     return {"message": "Task updated successfully", "task": existing_task}
+
+
+@router.patch("/tasks/{task_id}/completion")
+def set_task_completion(task_id: int, request: TaskCompletionRequest):
+    existing_task = next((t for t in state_module.tasks if t.id == task_id), None)
+    if existing_task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    new_completed = request.completed
+
+    try:
+        success = db.set_task_completion(
+            task_id=task_id,
+            completed=new_completed,
+            db_path=state_module.active_db_path,
+        )
+        if not success:
+            raise HTTPException(status_code=404, detail="Task not found")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
+
+    existing_task.completed = new_completed
+    if new_completed and task_id in state_module.manual_placements:
+        state_module.manual_placements.pop(task_id, None)
+
+    return {
+        "message": "Task marked as completed" if new_completed else "Task reopened",
+        "task": existing_task,
+        "completed": new_completed,
+    }
 
 
 @router.delete("/tasks")

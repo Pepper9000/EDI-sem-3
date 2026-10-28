@@ -1,5 +1,6 @@
 from datetime import date, timedelta
 from pathlib import Path
+import sqlite3
 import pytest
 from fastapi.testclient import TestClient
 
@@ -2708,7 +2709,409 @@ def test_update_task_preserves_valid_manual_placement():
     assert scheduled_task["start_time"] == "09:00"
     assert scheduled_task["end_time"] == "09:45"
     assert scheduled_task["is_manual"] is True
+def test_task_completion_default_false_on_creation():
+    client.delete("/tasks")
+    res = client.post("/tasks", json={
+        "name": "Uncompleted New Task",
+        "difficulty": 2,
+        "duration": 30,
+        "importance": 3,
+    })
+    assert res.status_code == 200
+    task_data = res.json()["task"]
+    assert task_data["completed"] is False
+
+    tasks_res = client.get("/tasks")
+    assert tasks_res.status_code == 200
+    assert tasks_res.json()[0]["completed"] is False
 
 
+def test_legacy_sqlite_schema_migration_preserves_data_and_defaults_completed_to_false(tmp_path):
+    legacy_db_file = tmp_path / "legacy_test.db"
+    conn = sqlite3.connect(str(legacy_db_file))
+    with conn:
+        conn.execute("""
+            CREATE TABLE tasks (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                difficulty INTEGER NOT NULL CHECK(difficulty BETWEEN 1 AND 5),
+                duration INTEGER NOT NULL CHECK(duration > 0),
+                importance INTEGER NOT NULL CHECK(importance BETWEEN 1 AND 5),
+                deadline TEXT
+            );
+        """)
+        conn.execute("""
+            INSERT INTO tasks (id, name, difficulty, duration, importance, deadline)
+            VALUES (1, 'Legacy Task A', 3, 45, 4, '2026-11-05'),
+                   (2, 'Legacy Task B', 1, 15, 2, NULL);
+        """)
+        conn.execute("""
+            CREATE TABLE manual_placements (
+                task_id INTEGER PRIMARY KEY,
+                date TEXT NOT NULL,
+                start_time TEXT NOT NULL,
+                FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+            );
+        """)
+        conn.execute("""
+            CREATE TABLE availability (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                date TEXT NOT NULL,
+                start_time TEXT NOT NULL,
+                end_time TEXT NOT NULL,
+                UNIQUE(date, start_time, end_time)
+            );
+        """)
+        conn.execute("""
+            CREATE TABLE settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+        """)
+        conn.execute("""
+            CREATE TABLE feedback (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_name TEXT NOT NULL,
+                task_id INTEGER,
+                energy INTEGER NOT NULL,
+                difficulty INTEGER NOT NULL,
+                duration INTEGER NOT NULL,
+                actual_duration INTEGER,
+                completed INTEGER NOT NULL,
+                on_time INTEGER,
+                rating INTEGER,
+                completion_status TEXT,
+                difficulty_feedback TEXT,
+                timing_feedback TEXT,
+                energy_impact TEXT,
+                importance INTEGER
+            );
+        """)
+        conn.execute("""
+            INSERT INTO feedback (task_name, task_id, energy, difficulty, duration, completed)
+            VALUES ('Legacy Task A', 1, 3, 3, 45, 1);
+        """)
+    conn.close()
 
+    # Run migration on legacy database
+    from services import db
+    db.init_db(legacy_db_file)
+
+    # Verify column existence via PRAGMA
+    check_conn = sqlite3.connect(str(legacy_db_file))
+    check_conn.row_factory = sqlite3.Row
+    cols = {r["name"] for r in check_conn.execute("PRAGMA table_info(tasks)").fetchall()}
+    assert "completed" in cols
+    check_conn.close()
+
+    # Load all data using db.load_all
+    loaded = db.load_all(legacy_db_file)
+    assert len(loaded["tasks"]) == 2
+    task_a = next(t for t in loaded["tasks"] if t.id == 1)
+    task_b = next(t for t in loaded["tasks"] if t.id == 2)
+    assert task_a.completed is False
+    assert task_b.completed is False
+    assert task_a.name == "Legacy Task A"
+    assert task_a.duration == 45
+    assert len(loaded["feedback"]) == 1
+    assert loaded["feedback"][0].task_name == "Legacy Task A"
+
+
+def test_complete_and_reopen_task_via_patch_endpoint():
+    client.delete("/tasks")
+    create_res = client.post("/tasks", json={
+        "name": "Project Proposal",
+        "difficulty": 4,
+        "duration": 60,
+        "importance": 5,
+    })
+    task_id = create_res.json()["task"]["id"]
+
+    # 1. Mark complete
+    patch_res = client.patch(f"/tasks/{task_id}/completion", json={"completed": True})
+    assert patch_res.status_code == 200
+    res_data = patch_res.json()
+    assert res_data["completed"] is True
+    assert res_data["task"]["completed"] is True
+    assert res_data["message"] == "Task marked as completed"
+
+    # Verify task in get /tasks
+    get_res = client.get("/tasks")
+    task_entry = next(t for t in get_res.json() if t["id"] == task_id)
+    assert task_entry["completed"] is True
+
+    # 2. Reopen task
+    reopen_res = client.patch(f"/tasks/{task_id}/completion", json={"completed": False})
+    assert reopen_res.status_code == 200
+    reopen_data = reopen_res.json()
+    assert reopen_data["completed"] is False
+    assert reopen_data["task"]["completed"] is False
+    assert reopen_data["message"] == "Task reopened"
+
+    # Verify task in get /tasks is reopened
+    get_res2 = client.get("/tasks")
+    task_entry2 = next(t for t in get_res2.json() if t["id"] == task_id)
+    assert task_entry2["completed"] is False
+
+
+def test_task_completion_persistence_across_sqlite_reload():
+    client.delete("/tasks")
+    create_res = client.post("/tasks", json={
+        "name": "Persistent Completed Task",
+        "difficulty": 3,
+        "duration": 45,
+        "importance": 4,
+    })
+    task_id = create_res.json()["task"]["id"]
+
+    client.patch(f"/tasks/{task_id}/completion", json={"completed": True})
+
+    # Direct DB inspection
+    from services import db
+    db_task = db.get_task(task_id, db_path=state_module.active_db_path)
+    assert db_task is not None
+    assert db_task.completed is True
+
+    # Simulate backend restart by reinitializing state
+    state_module.init_state(state_module.active_db_path)
+
+    # Verify state reflects completed task
+    reloaded_task = next(t for t in state_module.tasks if t.id == task_id)
+    assert reloaded_task.completed is True
+
+    tasks_res = client.get("/tasks")
+    assert any(t["id"] == task_id and t["completed"] is True for t in tasks_res.json())
+
+    # Now reopen and re-verify persistence
+    client.patch(f"/tasks/{task_id}/completion", json={"completed": False})
+    state_module.init_state(state_module.active_db_path)
+    reloaded_task2 = next(t for t in state_module.tasks if t.id == task_id)
+    assert reloaded_task2.completed is False
+
+
+def test_task_completion_unknown_id_and_invalid_payload():
+    client.delete("/tasks")
+    create_res = client.post("/tasks", json={
+        "name": "Existing Task",
+        "difficulty": 2,
+        "duration": 30,
+        "importance": 2,
+    })
+    task_id = create_res.json()["task"]["id"]
+
+    # 404 for unknown task ID
+    res_404 = client.patch("/tasks/88888/completion", json={"completed": True})
+    assert res_404.status_code == 404
+    assert "not found" in res_404.json()["detail"].lower()
+
+    # 422 for missing body field
+    res_422_empty = client.patch(f"/tasks/{task_id}/completion", json={})
+    assert res_422_empty.status_code == 422
+
+    # 422 for non-boolean type
+    res_422_invalid = client.patch(f"/tasks/{task_id}/completion", json={"completed": "not-a-bool"})
+    assert res_422_invalid.status_code == 422
+
+
+def test_completed_task_excluded_from_scheduled_and_unscheduled_entries():
+    client.delete("/tasks")
+    client.delete("/availability")
+    today = date.today().isoformat()
+    client.post("/availability", json={"date": today, "start_time": "09:00", "end_time": "12:00"})
+
+    res_a = client.post("/tasks", json={"name": "Task Alpha", "difficulty": 2, "duration": 45, "importance": 3})
+    res_b = client.post("/tasks", json={"name": "Task Beta", "difficulty": 3, "duration": 45, "importance": 4})
+    id_a = res_a.json()["task"]["id"]
+    id_b = res_b.json()["task"]["id"]
+
+    # Initially both tasks are scheduled
+    sched1 = client.get("/schedule").json()
+    task_names1 = [e["task"] for e in sched1["schedule"] if e.get("type") == "task"]
+    assert "Task Alpha" in task_names1
+    assert "Task Beta" in task_names1
+
+    # Mark Task Alpha as completed
+    client.patch(f"/tasks/{id_a}/completion", json={"completed": True})
+
+    # Schedule must now exclude Task Alpha completely
+    sched2 = client.get("/schedule").json()
+    task_names2 = [e["task"] for e in sched2["schedule"] if e.get("type") == "task"]
+    assert "Task Alpha" not in task_names2
+    assert "Task Beta" in task_names2
+
+    # Check unscheduled_tasks as well
+    unscheduled_ids = [u["task_id"] for u in sched2.get("unscheduled_tasks", [])]
+    assert id_a not in unscheduled_ids
+
+    # Check tasks_total in schedule payload reflects active tasks
+    assert sched2["tasks_total"] == 1
+
+
+def test_completed_task_frees_slot_and_updates_capacity_statistics():
+    client.delete("/tasks")
+    client.delete("/availability")
+    today = date.today().isoformat()
+    # 60 minutes window today
+    client.post("/availability", json={"date": today, "start_time": "10:00", "end_time": "11:00"})
+
+    # Task 1 takes the full 60 min
+    res1 = client.post("/tasks", json={"name": "Primary Task", "difficulty": 4, "duration": 60, "importance": 5})
+    # Task 2 cannot fit today because of 60 min capacity
+    res2 = client.post("/tasks", json={"name": "Secondary Task", "difficulty": 2, "duration": 60, "importance": 2})
+    id1 = res1.json()["task"]["id"]
+    id2 = res2.json()["task"]["id"]
+
+    sched_before = client.get("/schedule").json()
+    today_tasks_before = [e for e in sched_before["schedule"] if e.get("type") == "task"]
+    assert len(today_tasks_before) == 1
+    assert today_tasks_before[0]["task"] == "Primary Task"
+
+    # Mark Task 1 complete
+    client.patch(f"/tasks/{id1}/completion", json={"completed": True})
+
+    # Re-fetch schedule: Task 2 now takes the freed 60-min slot today!
+    sched_after = client.get("/schedule").json()
+    today_tasks_after = [e for e in sched_after["schedule"] if e.get("type") == "task"]
+    assert len(today_tasks_after) == 1
+    assert today_tasks_after[0]["task"] == "Secondary Task"
+    assert today_tasks_after[0]["duration"] == 60
+    assert sched_after["scheduled_minutes"] == 60
+    assert sched_after["unused_minutes"] == 0
+
+
+def test_manual_placement_cleanup_when_completing_task():
+    client.delete("/tasks")
+    client.delete("/availability")
+    today = date.today().isoformat()
+    client.post("/availability", json={"date": today, "start_time": "09:00", "end_time": "12:00"})
+
+    create_res = client.post("/tasks", json={
+        "name": "Manually Pinned Task",
+        "difficulty": 3,
+        "duration": 60,
+        "importance": 3,
+    })
+    task_id = create_res.json()["task"]["id"]
+
+    client.post(f"/tasks/{task_id}/reschedule", json={
+        "date": today,
+        "start_time": "10:00",
+    })
+
+    assert task_id in state_module.manual_placements
+
+    # Mark complete: manual placement must be cleaned up
+    client.patch(f"/tasks/{task_id}/completion", json={"completed": True})
+    assert task_id not in state_module.manual_placements
+
+    # Check database: manual_placements table must have no record for task_id
+    from services import db
+    db_data = db.load_all(state_module.active_db_path)
+    assert task_id not in db_data["manual_placements"]
+
+    # Reopen task: must become eligible for automatic scheduling rather than restoring stale placement
+    client.patch(f"/tasks/{task_id}/completion", json={"completed": False})
+    assert task_id not in state_module.manual_placements
+    sched = client.get("/schedule").json()
+    placed_task = next(e for e in sched["schedule"] if e.get("type") == "task" and e.get("task_id") == task_id)
+    # Automatic placement starts at earliest availability 09:00, not 10:00
+    assert placed_task["is_manual"] is False
+    assert placed_task["start_time"] == "09:00"
+
+
+def test_task_completion_preserves_feedback_history():
+    client.delete("/tasks")
+    client.delete("/feedback")
+    create_res = client.post("/tasks", json={
+        "name": "Feedback Preserved Task",
+        "difficulty": 3,
+        "duration": 45,
+        "importance": 4,
+    })
+    task_id = create_res.json()["task"]["id"]
+
+    # Record feedback
+    feedback_payload = {
+        "task_name": "Feedback Preserved Task",
+        "task_id": task_id,
+        "energy": 4,
+        "difficulty": 3,
+        "duration": 45,
+        "actual_duration": 40,
+        "completed": True,
+        "rating": 5,
+        "completion_status": "completed",
+    }
+    fb_res = client.post("/feedback", json=feedback_payload)
+    assert fb_res.status_code == 200
+
+    # Complete and reopen task
+    client.patch(f"/tasks/{task_id}/completion", json={"completed": True})
+    client.patch(f"/tasks/{task_id}/completion", json={"completed": False})
+
+    # Verify feedback remained intact
+    get_fb = client.get("/feedback")
+    assert get_fb.status_code == 200
+    assert len(get_fb.json()) == 1
+    assert get_fb.json()[0]["task_name"] == "Feedback Preserved Task"
+    assert get_fb.json()[0]["rating"] == 5
+
+
+def test_task_completion_db_failure_rolls_back_atomically(monkeypatch):
+    client.delete("/tasks")
+    create_res = client.post("/tasks", json={
+        "name": "Atomic Rollback Task",
+        "difficulty": 2,
+        "duration": 30,
+        "importance": 3,
+    })
+    task_id = create_res.json()["task"]["id"]
+
+    from services import db
+    def failing_set_completion(tid, comp, db_path=None):
+        raise sqlite3.OperationalError("Simulated database failure during completion")
+
+    monkeypatch.setattr(db, "set_task_completion", failing_set_completion)
+
+    res = client.patch(f"/tasks/{task_id}/completion", json={"completed": True})
+    assert res.status_code == 500
+    assert "Database error" in res.json()["detail"]
+
+    # In-memory state must remain unmutated (completed == False)
+    in_mem_task = next(t for t in state_module.tasks if t.id == task_id)
+    assert in_mem_task.completed is False
+
+
+def test_task_editing_compatibility_with_completion_status():
+    client.delete("/tasks")
+    create_res = client.post("/tasks", json={
+        "name": "Completed Edit Task",
+        "difficulty": 2,
+        "duration": 30,
+        "importance": 3,
+    })
+    task_id = create_res.json()["task"]["id"]
+
+    # Mark completed
+    client.patch(f"/tasks/{task_id}/completion", json={"completed": True})
+    assert next(t for t in state_module.tasks if t.id == task_id).completed is True
+
+    # Edit task fields via PUT /tasks/{task_id}
+    edit_res = client.put(f"/tasks/{task_id}", json={
+        "name": "Completed Edit Task Renamed",
+        "difficulty": 4,
+        "duration": 50,
+        "importance": 5,
+    })
+    assert edit_res.status_code == 200
+    updated = edit_res.json()["task"]
+    assert updated["name"] == "Completed Edit Task Renamed"
+    assert updated["completed"] is True
+
+    # Direct DB inspection confirms completed remains True in SQLite
+    from services import db
+    db_task = db.get_task(task_id, db_path=state_module.active_db_path)
+    assert db_task is not None
+    assert db_task.name == "Completed Edit Task Renamed"
+    assert db_task.completed is True
 

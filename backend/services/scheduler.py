@@ -11,6 +11,8 @@ def validate_task_reschedule(
     task = next((t for t in state_module.tasks if t.id == task_id), None)
     if task is None:
         return False, "Task not found.", 0, 0
+    if task.completed:
+        return False, "Cannot reschedule a completed task.", 0, 0
 
     planning_start = date.today()
     horizon_dates = [planning_start + timedelta(days=i) for i in range(7)]
@@ -265,6 +267,7 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
         today_checkin.sleep_hours is not None or today_checkin.sleep_quality is not None
     )
     today_readiness_score = today_readiness["score"]
+    active_tasks = [t for t in state_module.tasks if not t.completed]
 
     # If no availability windows exist at all in the system
     if not state_module.availability_windows:
@@ -278,7 +281,7 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
             "type": "unscheduled",
             "reason": "No availability windows have been configured yet.",
             "explanation": "No availability windows have been configured yet.",
-        } for task in state_module.tasks]
+        } for task in active_tasks]
 
         days = []
         for d in horizon_dates:
@@ -326,7 +329,9 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
             "scheduled_minutes": 0,
             "unused_minutes": 0,
             "unscheduled_count": len(unscheduled_tasks),
-            "tasks_total": len(state_module.tasks),
+            "tasks_total": len(active_tasks),
+            "active_tasks_count": len(active_tasks),
+            "completed_tasks_count": len(state_module.tasks) - len(active_tasks),
             "schedule": target_day["schedule"],
             "days": days,
             "weekly_overview": weekly_overview,
@@ -341,7 +346,7 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
     scored_tasks = []
 
 
-    for task in state_module.tasks:
+    for task in active_tasks:
         if is_model_trained:
             probability = model.predict_proba([[effective_energy, task.difficulty, task.duration]])[0][1]
         else:
@@ -394,7 +399,7 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
     # Lock in manual placements that remain valid without conflicts
     for task_id, placement in list(state_module.manual_placements.items()):
         task = next((t for t in state_module.tasks if t.id == task_id), None)
-        if task is None:
+        if task is None or task.completed:
             continue
         p_date = placement.get("date")
         p_start_str = placement.get("start_time")
@@ -645,7 +650,9 @@ def generate_schedule_payload(target_date_str: str | None = None) -> dict:
         "scheduled_minutes": target_day["scheduled_minutes"],
         "unused_minutes": target_day["unused_minutes"],
         "unscheduled_count": target_day["unscheduled_count"],
-        "tasks_total": len(state_module.tasks),
+        "tasks_total": len(active_tasks),
+        "active_tasks_count": len(active_tasks),
+        "completed_tasks_count": len(state_module.tasks) - len(active_tasks),
         "schedule": target_day["schedule"],
         "days": days,
         "weekly_overview": weekly_overview,

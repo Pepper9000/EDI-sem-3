@@ -257,6 +257,21 @@ function App() {
     })
   }
 
+  const handleToggleTaskCompletion = async (taskId, completed) => {
+    const actionKey = `task-completion-${taskId}`
+    await runAction(actionKey, async () => {
+      const result = await api.setTaskCompletion(taskId, completed)
+      await refreshDashboard()
+      if (selectedTaskDetails && (selectedTaskDetails.task_id === taskId || selectedTaskDetails.id === taskId)) {
+        setSelectedTaskDetails((prev) => ({
+          ...prev,
+          completed: result.task?.completed ?? completed,
+        }))
+      }
+      setStatusMessage(result.message || (completed ? 'Task completed.' : 'Task reopened.'))
+    })
+  }
+
   const handleTaskDelete = async (task) => {
     if (!window.confirm(`Remove “${task.name}” from your task list?`)) return
     await runAction(`delete-task-${task.id}`, async () => {
@@ -472,12 +487,15 @@ function App() {
   const alreadyExistsCount = weeklyPreview.filter((p) => p.exists).length
 
   // Collect authoritative unscheduled tasks list across horizon
+  const activeTasks = tasks.filter((t) => !t.completed)
+  const completedTasks = tasks.filter((t) => t.completed)
+
   const scheduledTaskIds = new Set(
     horizonDays.flatMap((d) => (d.schedule || []).filter((e) => e.type === 'task').map((e) => e.task_id))
   )
   const unscheduledTasksList = scheduleData?.unscheduled_tasks?.length
     ? scheduleData.unscheduled_tasks
-    : tasks.filter((t) => !scheduledTaskIds.has(t.id)).map((t) => ({
+    : activeTasks.filter((t) => !scheduledTaskIds.has(t.id)).map((t) => ({
         task_id: t.id,
         task: t.name,
         difficulty: t.difficulty,
@@ -511,12 +529,12 @@ function App() {
   const now = pageLoadedAt
   const currentHour = now.getHours() + now.getMinutes() / 60
   const currentEnergy = biologicalState?.effective_energy ?? 3
-  const hardestTask = tasks.reduce((hardest, task) => (!hardest || task.difficulty > hardest.difficulty ? task : hardest), null)
+  const hardestTask = activeTasks.reduce((hardest, task) => (!hardest || task.difficulty > hardest.difficulty ? task : hardest), null)
 
   const recommendation = !availability.length
     ? 'Add an availability window to give the scheduler room to place tasks.'
-    : !tasks.length
-      ? 'Add a task to build a plan around your available time.'
+    : !activeTasks.length
+      ? (completedTasks.length ? 'All tasks completed! Add a new task to continue planning.' : 'Add a task to build a plan around your available time.')
       : unscheduledEntries.length
         ? `${unscheduledEntries.length} task${unscheduledEntries.length === 1 ? '' : 's'} could not fit on this date.`
         : unusedMinutes <= 60
@@ -803,7 +821,7 @@ function App() {
             </article>
             <article className="kpi-card">
               <span className="kpi-label">TASKS SCHEDULED ({selectedDay.short_date || activeDate})</span>
-              <strong>{taskEntries.length}<small> / {tasks.length} total</small></strong>
+              <strong>{taskEntries.length}<small> / {activeTasks.length} active</small></strong>
               <span className="kpi-foot">{unscheduledEntries.length ? `${unscheduledEntries.length} unplaced on this day` : `${formatMinutes(scheduledMinutes)} planned`}</span>
             </article>
             <article className="kpi-card">
@@ -1141,7 +1159,7 @@ function App() {
             <article className="panel task-panel">
               <div className="panel-heading">
                 <div><p className="eyebrow">TASK INTAKE</p><h2>Add a task</h2></div>
-                <span className="subtle-pill">{tasks.length} in queue</span>
+                <span className="subtle-pill">{activeTasks.length} in queue</span>
               </div>
               <form className="form-stack" onSubmit={handleTaskSubmit}>
                 <label className="field-label">Task name<input required minLength="1" maxLength="120" value={taskForm.name} onChange={(event) => setTaskForm({ ...taskForm, name: event.target.value })} placeholder="e.g. Prepare project brief" /></label>
@@ -1320,9 +1338,9 @@ function App() {
           <section className="panel task-list-panel">
             <div className="panel-heading">
               <div><p className="eyebrow">YOUR TASKS</p><h2>Task list</h2></div>
-              <span className="subtle-pill">{tasks.length} total tasks</span>
+              <span className="subtle-pill">{activeTasks.length} pending · {completedTasks.length} completed</span>
             </div>
-            {tasks.length ? <div className="task-list">{tasks.map((task) => (
+            {activeTasks.length ? <div className="task-list">{activeTasks.map((task) => (
               <div className="task-row" key={task.id}>
                 <div className="task-main">
                   <span className="task-number">{String(task.id).padStart(2, '0')}</span>
@@ -1333,11 +1351,34 @@ function App() {
                 </div>
                 <div className="task-row-end">
                   {task.deadline ? <span className="deadline-tag">Due {task.deadline}</span> : null}
+                  <button className="text-button" type="button" onClick={() => handleToggleTaskCompletion(task.id, true)} disabled={Boolean(busy)}>Complete</button>
                   <button className="text-button" type="button" onClick={() => handleOpenEdit(task)} disabled={Boolean(busy)}>Edit</button>
                   <button className="text-button danger-text" type="button" onClick={() => handleTaskDelete(task)} disabled={Boolean(busy)}>Remove</button>
                 </div>
               </div>
-            ))}</div> : <p className="empty-note">Your task list is empty.</p>}
+            ))}</div> : <p className="empty-note">{completedTasks.length ? 'All tasks completed!' : 'Your task list is empty.'}</p>}
+
+            {completedTasks.length ? (
+              <div className="completed-tasks-section">
+                <div className="completed-tasks-heading">Completed tasks ({completedTasks.length})</div>
+                <div className="task-list">{completedTasks.map((task) => (
+                  <div className="task-row task-row-completed" key={task.id}>
+                    <div className="task-main">
+                      <span className="task-number">{String(task.id).padStart(2, '0')}</span>
+                      <div>
+                        <strong>{task.name}</strong>
+                        <span>{task.duration} min · Completed</span>
+                      </div>
+                    </div>
+                    <div className="task-row-end">
+                      <button className="text-button" type="button" onClick={() => handleToggleTaskCompletion(task.id, false)} disabled={Boolean(busy)}>Reopen</button>
+                      <button className="text-button" type="button" onClick={() => handleOpenEdit(task)} disabled={Boolean(busy)}>Edit</button>
+                      <button className="text-button danger-text" type="button" onClick={() => handleTaskDelete(task)} disabled={Boolean(busy)}>Remove</button>
+                    </div>
+                  </div>
+                ))}</div>
+              </div>
+            ) : null}
           </section>
 
           <section className="panel timeline-panel">
@@ -1374,19 +1415,31 @@ function App() {
                           <span className="type-label">{entry.type === 'task' ? 'TASK' : entry.type === 'break' ? 'BREAK' : 'UNSCHEDULED'}</span>
                           <h3>{entry.task}</h3>
                           {entry.task_id != null ? (
-                            <button
-                              className="edit-task-btn"
-                              type="button"
-                              title="Edit task"
-                              aria-label={`Edit ${entry.task}`}
-                              onClick={() => {
-                                const rawTask = tasks.find((t) => t.id === entry.task_id)
-                                if (rawTask) handleOpenEdit(rawTask)
-                              }}
-                              disabled={Boolean(busy)}
-                            >
-                              Edit
-                            </button>
+                            <>
+                              <button
+                                className="complete-task-btn"
+                                type="button"
+                                title="Complete task"
+                                aria-label={`Complete ${entry.task}`}
+                                onClick={() => handleToggleTaskCompletion(entry.task_id, true)}
+                                disabled={Boolean(busy)}
+                              >
+                                ✓ Complete task
+                              </button>
+                              <button
+                                className="edit-task-btn"
+                                type="button"
+                                title="Edit task"
+                                aria-label={`Edit ${entry.task}`}
+                                onClick={() => {
+                                  const rawTask = tasks.find((t) => t.id === entry.task_id)
+                                  if (rawTask) handleOpenEdit(rawTask)
+                                }}
+                                disabled={Boolean(busy)}
+                              >
+                                Edit
+                              </button>
+                            </>
                           ) : null}
                         </div>
                         {entry.duration ? <span className="duration-tag">{formatMinutes(entry.duration)}</span> : null}
@@ -1830,19 +1883,30 @@ function App() {
                     </div>
                   ) : null}
 
-                  <button
-                    className="button button-secondary button-wide"
-                    type="button"
-                    style={{ marginBottom: '14px' }}
-                    onClick={() => {
-                      const rawId = selectedTaskDetails.task_id != null ? selectedTaskDetails.task_id : selectedTaskDetails.id
-                      const rawTask = tasks.find((t) => t.id === rawId)
-                      if (rawTask) handleOpenEdit(rawTask)
-                    }}
-                    disabled={Boolean(busy)}
-                  >
-                    Edit Task Attributes…
-                  </button>
+                  {(() => {
+                    const rawId = selectedTaskDetails.task_id != null ? selectedTaskDetails.task_id : selectedTaskDetails.id
+                    const rawTask = tasks.find((t) => t.id === rawId)
+                    return rawTask ? (
+                      <div style={{ display: 'flex', gap: '8px', marginBottom: '14px' }}>
+                        <button
+                          className={rawTask.completed ? 'button button-quiet reopen-task-btn' : 'button button-quiet complete-task-btn'}
+                          type="button"
+                          onClick={() => handleToggleTaskCompletion(rawId, !rawTask.completed)}
+                          disabled={Boolean(busy)}
+                        >
+                          {rawTask.completed ? 'Reopen task' : '✓ Complete task'}
+                        </button>
+                        <button
+                          className="button button-secondary"
+                          type="button"
+                          onClick={() => handleOpenEdit(rawTask)}
+                          disabled={Boolean(busy)}
+                        >
+                          Edit Task Attributes…
+                        </button>
+                      </div>
+                    ) : null
+                  })()}
 
                   {/* Explicit Reschedule Form */}
                   <form className="reschedule-form" onSubmit={handleExplicitReschedule}>

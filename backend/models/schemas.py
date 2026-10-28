@@ -14,6 +14,7 @@ class Task(BaseModel):
     duration: int = Field(gt=0)
     importance: int = Field(ge=1, le=5)
     deadline: dt_date | None = None
+    completed: bool = False
 
 
 class UpdateTaskRequest(BaseModel):
@@ -23,6 +24,11 @@ class UpdateTaskRequest(BaseModel):
     duration: int = Field(gt=0)
     importance: int = Field(ge=1, le=5)
     deadline: dt_date | None = None
+    completed: bool | None = None
+
+
+class TaskCompletionRequest(BaseModel):
+    completed: bool
 
 
 class Energy(BaseModel):

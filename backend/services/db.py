@@ -36,9 +36,16 @@ def init_db(db_path: Path | str | None = None) -> None:
                     difficulty INTEGER NOT NULL CHECK(difficulty BETWEEN 1 AND 5),
                     duration INTEGER NOT NULL CHECK(duration > 0),
                     importance INTEGER NOT NULL CHECK(importance BETWEEN 1 AND 5),
-                    deadline TEXT
+                    deadline TEXT,
+                    completed INTEGER NOT NULL DEFAULT 0
                 );
             """)
+
+            # Ensure completed column exists in tasks if table was already created
+            cursor = conn.execute("PRAGMA table_info(tasks)")
+            task_columns = {row["name"] for row in cursor.fetchall()}
+            if "completed" not in task_columns:
+                conn.execute("ALTER TABLE tasks ADD COLUMN completed INTEGER NOT NULL DEFAULT 0;")
 
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS manual_placements (
@@ -122,7 +129,7 @@ def load_all(db_path: Path | str | None = None) -> dict[str, Any]:
     conn = get_connection(db_path)
     try:
         # Load tasks
-        cursor = conn.execute("SELECT id, name, difficulty, duration, importance, deadline FROM tasks ORDER BY id")
+        cursor = conn.execute("SELECT id, name, difficulty, duration, importance, deadline, completed FROM tasks ORDER BY id")
         tasks: list[Task] = []
         for row in cursor.fetchall():
             d_val = date.fromisoformat(row["deadline"]) if row["deadline"] else None
@@ -134,6 +141,7 @@ def load_all(db_path: Path | str | None = None) -> dict[str, Any]:
                     duration=row["duration"],
                     importance=row["importance"],
                     deadline=d_val,
+                    completed=bool(row["completed"]),
                 )
             )
 
@@ -250,14 +258,15 @@ def add_task(task: Task, db_path: Path | str | None = None) -> None:
         with conn:
             conn.execute(
                 """
-                INSERT INTO tasks (id, name, difficulty, duration, importance, deadline)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO tasks (id, name, difficulty, duration, importance, deadline, completed)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     name=excluded.name,
                     difficulty=excluded.difficulty,
                     duration=excluded.duration,
                     importance=excluded.importance,
-                    deadline=excluded.deadline
+                    deadline=excluded.deadline,
+                    completed=excluded.completed
                 """,
                 (
                     task.id,
@@ -266,6 +275,7 @@ def add_task(task: Task, db_path: Path | str | None = None) -> None:
                     task.duration,
                     task.importance,
                     str(task.deadline) if task.deadline else None,
+                    1 if task.completed else 0,
                 ),
             )
     finally:
@@ -283,7 +293,8 @@ def update_task(task: Task, db_path: Path | str | None = None) -> bool:
                     difficulty = ?,
                     duration = ?,
                     importance = ?,
-                    deadline = ?
+                    deadline = ?,
+                    completed = ?
                 WHERE id = ?
                 """,
                 (
@@ -292,6 +303,7 @@ def update_task(task: Task, db_path: Path | str | None = None) -> bool:
                     task.duration,
                     task.importance,
                     str(task.deadline) if task.deadline else None,
+                    1 if task.completed else 0,
                     task.id,
                 ),
             )
@@ -300,11 +312,30 @@ def update_task(task: Task, db_path: Path | str | None = None) -> bool:
         conn.close()
 
 
+def set_task_completion(
+    task_id: int, completed: bool, db_path: Path | str | None = None
+) -> bool:
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            cursor = conn.execute(
+                "UPDATE tasks SET completed = ? WHERE id = ?",
+                (1 if completed else 0, task_id),
+            )
+            if cursor.rowcount == 0:
+                return False
+            if completed:
+                conn.execute("DELETE FROM manual_placements WHERE task_id = ?", (task_id,))
+            return True
+    finally:
+        conn.close()
+
+
 def get_task(task_id: int, db_path: Path | str | None = None) -> Task | None:
     conn = get_connection(db_path)
     try:
         cursor = conn.execute(
-            "SELECT id, name, difficulty, duration, importance, deadline FROM tasks WHERE id = ?",
+            "SELECT id, name, difficulty, duration, importance, deadline, completed FROM tasks WHERE id = ?",
             (task_id,),
         )
         row = cursor.fetchone()
@@ -318,6 +349,7 @@ def get_task(task_id: int, db_path: Path | str | None = None) -> Task | None:
             duration=row["duration"],
             importance=row["importance"],
             deadline=d_val,
+            completed=bool(row["completed"]),
         )
     finally:
         conn.close()

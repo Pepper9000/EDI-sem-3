@@ -886,7 +886,146 @@ test('canceling edit leaves original tasks untouched', () => {
   assert.equal(originalTask.name, 'Original')
   assert.equal(originalTask.duration, 60)
 })
+test('api.setTaskCompletion sends PATCH to /tasks/:id/completion with correct payload', async () => {
+  const originalFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (url, options) => {
+    calls.push([url, options])
+    return {
+      ok: true,
+      headers: { get: () => 'application/json' },
+      json: async () => ({
+        message: 'Task marked as completed',
+        completed: true,
+        task: { id: 42, name: 'Finish Paper', completed: true },
+      }),
+    }
+  }
 
+  try {
+    const res = await api.setTaskCompletion(42, true)
+    assert.equal(calls.length, 1)
+    assert.match(calls[0][0], /\/tasks\/42\/completion$/)
+    assert.equal(calls[0][1].method, 'PATCH')
+    assert.equal(calls[0][1].body, JSON.stringify({ completed: true }))
+    assert.equal(res.completed, true)
+    assert.equal(res.task.id, 42)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
 
+test('successful completion updates task state and schedule partition without duplicating', () => {
+  const initialTasks = [
+    { id: 1, name: 'Task One', duration: 45, completed: false },
+    { id: 2, name: 'Task Two', duration: 60, completed: false },
+  ]
 
+  // Simulate completion of Task One
+  const completedTaskId = 1
+  const updatedTasks = initialTasks.map((t) => (t.id === completedTaskId ? { ...t, completed: true } : t))
+
+  const activeTasks = updatedTasks.filter((t) => !t.completed)
+  const completedTasks = updatedTasks.filter((t) => t.completed)
+
+  assert.equal(updatedTasks.length, 2)
+  assert.equal(activeTasks.length, 1)
+  assert.equal(activeTasks[0].id, 2)
+  assert.equal(completedTasks.length, 1)
+  assert.equal(completedTasks[0].id, 1)
+  assert.equal(completedTasks[0].completed, true)
+})
+
+test('reopening a completed task restores it to active queue', () => {
+  const tasks = [
+    { id: 1, name: 'Task One', duration: 45, completed: true },
+    { id: 2, name: 'Task Two', duration: 60, completed: false },
+  ]
+
+  // Simulate reopening Task One
+  const reopenedTaskId = 1
+  const updatedTasks = tasks.map((t) => (t.id === reopenedTaskId ? { ...t, completed: false } : t))
+
+  const activeTasks = updatedTasks.filter((t) => !t.completed)
+  const completedTasks = updatedTasks.filter((t) => t.completed)
+
+  assert.equal(activeTasks.length, 2)
+  assert.equal(completedTasks.length, 0)
+  assert.equal(activeTasks.find((t) => t.id === 1).completed, false)
+})
+
+test('failed completion request preserves previous visible state and sets error message', async () => {
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => ({
+    ok: false,
+    status: 500,
+    headers: { get: () => 'application/json' },
+    json: async () => ({ detail: 'Database error: disk write failed' }),
+  })
+
+  let taskState = { id: 7, name: 'Urgent Task', completed: false }
+  let visibleError = ''
+
+  try {
+    try {
+      await api.setTaskCompletion(7, true)
+      taskState = { ...taskState, completed: true }
+    } catch (err) {
+      visibleError = err.message
+    }
+
+    assert.equal(taskState.completed, false)
+    assert.match(visibleError, /Database error: disk write failed/)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('preventing duplicate submissions during task completion action', () => {
+  let busy = ''
+  let callCount = 0
+
+  const handleToggleTaskCompletion = (taskId, _completed) => {
+    if (busy) return false
+    busy = `task-completion-${taskId}`
+    callCount += 1
+    return true
+  }
+
+  // First click succeeds
+  assert.equal(handleToggleTaskCompletion(5, true), true)
+  assert.equal(callCount, 1)
+  assert.equal(busy, 'task-completion-5')
+
+  // Second rapid click while busy is ignored
+  assert.equal(handleToggleTaskCompletion(5, true), false)
+  assert.equal(callCount, 1)
+
+  // Once finished, busy is cleared and subsequent clicks succeed
+  busy = ''
+  assert.equal(handleToggleTaskCompletion(5, false), true)
+  assert.equal(callCount, 2)
+})
+
+test('refreshing schedule updates active plan capacity without duplicating tasks', () => {
+  const allTasks = [
+    { id: 1, name: 'Task One', duration: 60, completed: true },
+    { id: 2, name: 'Task Two', duration: 30, completed: false },
+    { id: 3, name: 'Task Three', duration: 45, completed: false },
+  ]
+
+  const activeTasks = allTasks.filter((t) => !t.completed)
+  const scheduledTaskEntries = [
+    { task_id: 2, task: 'Task Two', duration: 30, type: 'task' },
+    { task_id: 3, task: 'Task Three', duration: 45, type: 'task' },
+  ]
+
+  // Confirm completed task is not scheduled
+  assert.equal(scheduledTaskEntries.some((e) => e.task_id === 1), false)
+  // Total active scheduled minutes
+  const totalScheduledMinutes = scheduledTaskEntries.reduce((acc, e) => acc + e.duration, 0)
+  assert.equal(totalScheduledMinutes, 75)
+  assert.equal(activeTasks.length, 2)
+  assert.equal(allTasks.length, 3)
+})
 

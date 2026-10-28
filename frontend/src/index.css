@@ -1294,6 +1294,80 @@ h1 { margin-bottom: 6px; font-size: 31px; line-height: 1.15; font-weight: 640; }
   text-decoration: underline;
 }
 
+.complete-task-btn {
+  font-size: 11px;
+  font-weight: 600;
+  color: #10b981;
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  cursor: pointer;
+  padding: 2px 8px;
+  border-radius: 4px;
+  transition: all 0.15s ease;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.complete-task-btn:hover:not(:disabled) {
+  background: rgba(16, 185, 129, 0.25);
+  border-color: #10b981;
+}
+
+.complete-task-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.reopen-task-btn {
+  font-size: 11px;
+  font-weight: 600;
+  color: #f59e0b;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  cursor: pointer;
+  padding: 2px 8px;
+  border-radius: 4px;
+  transition: all 0.15s ease;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.reopen-task-btn:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.25);
+  border-color: #f59e0b;
+}
+
+.reopen-task-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.task-row-completed {
+  opacity: 0.72;
+}
+
+.task-row-completed .task-main strong {
+  text-decoration: line-through;
+  color: #94a3b8;
+}
+
+.completed-tasks-section {
+  margin-top: 18px;
+  border-top: 1px solid #1e293b;
+  padding-top: 14px;
+}
+
+.completed-tasks-heading {
+  font-size: 12px;
+  font-weight: 600;
+  color: #94a3b8;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin-bottom: 8px;
+}
+
 @media (max-width: 900px) {
   .topbar { gap: 26px; }.topbar nav { gap: 17px; }.dashboard { width: min(100% - 36px, 760px); }
   .readiness-grid, .energy-grid, .setup-grid, .insights-grid { grid-template-columns: 1fr; }.recommendation-panel { min-height: 290px; }
