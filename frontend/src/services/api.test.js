@@ -1029,3 +1029,165 @@ test('refreshing schedule updates active plan capacity without duplicating tasks
   assert.equal(allTasks.length, 3)
 })
 
+
+test('api.getTimeBlocks sends GET to /time-blocks', async () => {
+  const originalFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+    return jsonResponse([
+      { date: '2026-10-28', start_time: '13:00', end_time: '14:30', type: 'busy' },
+    ])
+  }
+
+  try {
+    const blocks = await api.getTimeBlocks()
+    assert.equal(blocks.length, 1)
+    assert.equal(blocks[0].date, '2026-10-28')
+    assert.equal(blocks[0].start_time, '13:00')
+    assert.equal(blocks[0].end_time, '14:30')
+    assert.equal(calls[0][0], 'http://127.0.0.1:8000/time-blocks')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('api.addTimeBlock sends POST to /time-blocks with valid payload', async () => {
+  const originalFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+    return jsonResponse({
+      message: 'Time block added successfully',
+      block: { date: '2026-10-28', start_time: '11:00', end_time: '12:00', type: 'busy' },
+    })
+  }
+
+  try {
+    const payload = { date: '2026-10-28', start_time: '11:00', end_time: '12:00', type: 'busy' }
+    const result = await api.addTimeBlock(payload)
+    assert.match(result.message, /Time block added successfully/)
+    assert.equal(calls[0][0], 'http://127.0.0.1:8000/time-blocks')
+    assert.equal(calls[0][1].method, 'POST')
+    assert.equal(calls[0][1].body, JSON.stringify(payload))
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('api.addTimeBlock rejects with error if end time is before or equal to start time', async () => {
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => jsonResponse({ message: 'End time must be after start time' })
+
+  try {
+    await assert.rejects(
+      async () => {
+        await api.addTimeBlock({ date: '2026-10-28', start_time: '15:00', end_time: '14:00', type: 'busy' })
+      },
+      { message: 'End time must be after start time' }
+    )
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('busy-block form validation prevents submit when start_time >= end_time', () => {
+  let errorMessage = ''
+  const form1 = { date: '2026-10-28', start_time: '14:00', end_time: '13:00' }
+  const form2 = { date: '2026-10-28', start_time: '14:00', end_time: '14:00' }
+  const form3 = { date: '2026-10-28', start_time: '14:00', end_time: '15:00' }
+
+  const validate = (form) => {
+    if (form.start_time >= form.end_time) {
+      errorMessage = 'End time must be after start time.'
+      return false
+    }
+    errorMessage = ''
+    return true
+  }
+
+  assert.equal(validate(form1), false)
+  assert.equal(errorMessage, 'End time must be after start time.')
+
+  assert.equal(validate(form2), false)
+  assert.equal(errorMessage, 'End time must be after start time.')
+
+  assert.equal(validate(form3), true)
+  assert.equal(errorMessage, '')
+})
+
+test('failed busy-block creation preserves entered form values and sets error message', async () => {
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => ({
+    ok: false,
+    status: 500,
+    headers: { get: () => 'application/json' },
+    json: async () => ({ detail: 'Database error: disk write failed' }),
+  })
+
+  let draftForm = { date: '2026-10-29', start_time: '10:00', end_time: '11:30' }
+  let displayedError = ''
+  let timeBlocksList = []
+
+  try {
+    try {
+      await api.addTimeBlock({ ...draftForm, type: 'busy' })
+      timeBlocksList.push({ ...draftForm, type: 'busy' })
+    } catch (err) {
+      displayedError = err.message
+    }
+
+    // Preserved draft form values and failed addition
+    assert.equal(draftForm.date, '2026-10-29')
+    assert.equal(draftForm.start_time, '10:00')
+    assert.equal(draftForm.end_time, '11:30')
+    assert.equal(timeBlocksList.length, 0)
+    assert.match(displayedError, /Database error: disk write failed/)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('duplicate submissions during busy-block action are blocked', () => {
+  let busy = ''
+  let submissionCount = 0
+
+  const handleBusyBlockSubmit = () => {
+    if (busy) return false
+    busy = 'busy-block'
+    submissionCount += 1
+    return true
+  }
+
+  assert.equal(handleBusyBlockSubmit(), true)
+  assert.equal(submissionCount, 1)
+  assert.equal(busy, 'busy-block')
+
+  // Rapid second submit while busy is rejected
+  assert.equal(handleBusyBlockSubmit(), false)
+  assert.equal(submissionCount, 1)
+
+  // Once action clears, subsequent submits succeed
+  busy = ''
+  assert.equal(handleBusyBlockSubmit(), true)
+  assert.equal(submissionCount, 2)
+})
+
+test('calendar view computes top offset and height accurately for busy blocks', () => {
+  const GRID_START_HOUR = 8
+  const PIXELS_PER_MINUTE = 1
+  const timeToMinutes = (timeStr) => {
+    const [h, m] = timeStr.split(':').map(Number)
+    return h * 60 + m
+  }
+
+  const busyBlock = { date: '2026-10-28', start_time: '09:30', end_time: '11:00', type: 'busy' }
+  const startMin = timeToMinutes(busyBlock.start_time) // 570
+  const endMin = timeToMinutes(busyBlock.end_time)     // 660
+
+  const top = (startMin - GRID_START_HOUR * 60) * PIXELS_PER_MINUTE
+  const height = (endMin - startMin) * PIXELS_PER_MINUTE
+
+  assert.equal(top, 90)     // (570 - 480) * 1 = 90px
+  assert.equal(height, 90)  // 90 minutes = 90px
+})

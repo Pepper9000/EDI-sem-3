@@ -3115,3 +3115,146 @@ def test_task_editing_compatibility_with_completion_status():
     assert db_task.name == "Completed Edit Task Renamed"
     assert db_task.completed is True
 
+
+def test_time_block_creation_and_retrieval():
+    client.delete("/time-blocks")
+    today_str = date.today().isoformat()
+    res = client.post("/time-blocks", json={
+        "date": today_str,
+        "start_time": "14:00",
+        "end_time": "15:30",
+        "type": "busy"
+    })
+    assert res.status_code == 200
+    assert "Time block added" in res.json()["message"]
+
+    res_get = client.get("/time-blocks")
+    assert res_get.status_code == 200
+    blocks = res_get.json()
+    assert len(blocks) == 1
+    assert blocks[0]["date"] == today_str
+    assert blocks[0]["start_time"] == "14:00"
+    assert blocks[0]["end_time"] == "15:30"
+    assert blocks[0]["type"] == "busy"
+
+    from services import db
+    db_blocks = db.load_all(db_path=state_module.active_db_path)["time_blocks"]
+    assert len(db_blocks) == 1
+    assert db_blocks[0].start_time == "14:00"
+    assert db_blocks[0].end_time == "15:30"
+
+
+def test_time_block_deduplication_and_idempotency():
+    client.delete("/time-blocks")
+    today_str = date.today().isoformat()
+    payload = {
+        "date": today_str,
+        "start_time": "10:00",
+        "end_time": "11:00",
+        "type": "busy"
+    }
+    res1 = client.post("/time-blocks", json=payload)
+    assert res1.status_code == 200
+
+    res2 = client.post("/time-blocks", json=payload)
+    assert res2.status_code == 200
+    assert "already exists" in res2.json()["message"]
+
+    res_get = client.get("/time-blocks")
+    assert len(res_get.json()) == 1
+    assert len([b for b in state_module.time_blocks if b.date == date.today() and b.start_time == "10:00"]) == 1
+
+
+def test_time_block_validation_rejected_if_end_before_start():
+    today_str = date.today().isoformat()
+    res = client.post("/time-blocks", json={
+        "date": today_str,
+        "start_time": "14:00",
+        "end_time": "13:00",
+        "type": "busy"
+    })
+    assert res.status_code == 200
+    assert "End time must be after start time" in res.json()["message"]
+
+
+def test_scheduler_strictly_avoids_busy_block():
+    client.delete("/tasks")
+    client.delete("/availability")
+    client.delete("/time-blocks")
+
+    today_str = date.today().isoformat()
+    # Availability: 09:00 to 12:00
+    client.post("/availability", json={
+        "date": today_str,
+        "start_time": "09:00",
+        "end_time": "12:00"
+    })
+    # Busy block: 10:00 to 11:00
+    client.post("/time-blocks", json={
+        "date": today_str,
+        "start_time": "10:00",
+        "end_time": "11:00",
+        "type": "busy"
+    })
+    # Task 1: 45 min
+    client.post("/tasks", json={
+        "name": "Morning Task 1",
+        "difficulty": 3,
+        "duration": 45,
+        "importance": 5,
+        "deadline": today_str
+    })
+    # Task 2: 45 min
+    client.post("/tasks", json={
+        "name": "Morning Task 2",
+        "difficulty": 3,
+        "duration": 45,
+        "importance": 4,
+        "deadline": today_str
+    })
+
+    res = client.get("/schedule")
+    assert res.status_code == 200
+    sched = [item for item in res.json()["schedule"] if item.get("type") == "task"]
+    assert len(sched) == 2
+
+    # None of the scheduled tasks should overlap with 10:00-11:00 (600 - 660 min)
+    for task_item in sched:
+        start_m = task_item["start_minute"]
+        end_m = task_item["end_minute"]
+        assert end_m <= 600 or start_m >= 660, f"Task {task_item['task']} overlaps busy window: {start_m}-{end_m}"
+
+
+def test_manual_reschedule_conflicting_with_busy_block_is_rejected():
+    client.delete("/tasks")
+    client.delete("/availability")
+    client.delete("/time-blocks")
+
+    today_str = date.today().isoformat()
+    client.post("/availability", json={
+        "date": today_str,
+        "start_time": "09:00",
+        "end_time": "17:00"
+    })
+    client.post("/time-blocks", json={
+        "date": today_str,
+        "start_time": "13:00",
+        "end_time": "14:00",
+        "type": "busy"
+    })
+    create_res = client.post("/tasks", json={
+        "name": "Draggable Task",
+        "difficulty": 3,
+        "duration": 60,
+        "importance": 4,
+        "deadline": today_str
+    })
+    task_id = create_res.json()["task"]["id"]
+
+    # Try to manually place task overlapping the busy block (13:15 to 14:15)
+    res = client.post(f"/tasks/{task_id}/reschedule", json={
+        "date": today_str,
+        "start_time": "13:15"
+    })
+    assert res.status_code == 400
+    assert "busy block" in res.json()["detail"].lower()

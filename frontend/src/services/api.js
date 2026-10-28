@@ -48,6 +48,15 @@ const api = {
   updateTask: (taskId, task) => request(`/tasks/${taskId}`, { method: 'PUT', body: JSON.stringify(task) }),
   deleteTask: (taskId) => request(`/tasks/${taskId}`, { method: 'DELETE' }),
   setTaskCompletion: (taskId, completed) => request(`/tasks/${taskId}/completion`, { method: 'PATCH', body: JSON.stringify({ completed }) }),
+  getTimeBlocks: () => request('/time-blocks'),
+  addTimeBlock: async (block) => {
+    const payload = await request('/time-blocks', {
+      method: 'POST',
+      body: JSON.stringify(block),
+    })
+    if (!payload?.block) throw new Error(payload?.message || 'The time block was rejected.')
+    return payload
+  },
   getAvailability: () => request('/availability'),
   addAvailability: async (window) => {
     const payload = await request('/availability', {

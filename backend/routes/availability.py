@@ -35,6 +35,14 @@ def parse_weekdays(weekdays_input: list[str | int]) -> set[int]:
 def add_time_block(block: TimeBlock):
     if block.start_time >= block.end_time:
         return {"message": "End time must be after start time"}
+    for existing in state_module.time_blocks:
+        if (
+            existing.date == block.date
+            and existing.start_time == block.start_time
+            and existing.end_time == block.end_time
+            and existing.type == block.type
+        ):
+            return {"message": "Time block already exists", "block": block}
     try:
         db.add_time_block(block, db_path=state_module.active_db_path)
     except Exception as exc:

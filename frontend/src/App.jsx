@@ -105,7 +105,10 @@ function App() {
   const [settings, setSettings] = useState({ end_of_day: '22:00' })
   const [taskForm, setTaskForm] = useState(defaultTaskForm)
   const [availabilityForm, setAvailabilityForm] = useState(defaultAvailabilityForm)
-  const [availabilityMode, setAvailabilityMode] = useState('single') // 'single' | 'weekly'
+  const [availabilityMode, setAvailabilityMode] = useState('single') // 'single' | 'weekly' | 'busy'
+  const [timeBlocks, setTimeBlocks] = useState([])
+  const [busyBlockForm, setBusyBlockForm] = useState({ date: pageDate, start_time: '12:00', end_time: '13:00' })
+  const [isBusyModalOpen, setIsBusyModalOpen] = useState(false)
   const [weeklyForm, setWeeklyForm] = useState(defaultWeeklyForm)
   const [selectedWeekdays, setSelectedWeekdays] = useState(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'])
   const [endOfDayDraft, setEndOfDayDraft] = useState('22:00')
@@ -140,8 +143,8 @@ function App() {
   const [statusMessage, setStatusMessage] = useState('Loading seven-day plan…')
 
   const refreshDashboard = async () => {
-    const [taskData, schedule, windows, energy, bio, feedbackData, settingData, insightsData, readinessRes] = await Promise.all([
-      api.getTasks(), api.getSchedule(), api.getAvailability(), api.getEnergy(),
+    const [taskData, schedule, windows, blocks, energy, bio, feedbackData, settingData, insightsData, readinessRes] = await Promise.all([
+      api.getTasks(), api.getSchedule(), api.getAvailability(), api.getTimeBlocks().catch(() => []), api.getEnergy(),
       api.getBiologicalState(), api.getFeedback(), api.getSettings(),
       api.getProductivityInsights().catch(() => null),
       api.getReadiness().catch(() => null),
@@ -149,6 +152,7 @@ function App() {
     setTasks(taskData)
     setScheduleData(schedule)
     setAvailability(windows)
+    setTimeBlocks(blocks || [])
     setBiologicalState({ ...bio, manual_energy: energy.energy })
     setFeedback(feedbackData)
     setSettings(settingData)
@@ -302,6 +306,27 @@ function App() {
       const result = await api.deleteAvailability(window)
       setStatusMessage(result.message)
       await refreshDashboard()
+    })
+  }
+
+  const handleBusyBlockSubmit = async (event) => {
+    event.preventDefault()
+    if (busyBlockForm.start_time >= busyBlockForm.end_time) {
+      setError('End time must be after start time.')
+      return
+    }
+    await runAction('busy-block', async () => {
+      const payload = {
+        date: busyBlockForm.date,
+        start_time: busyBlockForm.start_time,
+        end_time: busyBlockForm.end_time,
+        type: 'busy',
+      }
+      const result = await api.addTimeBlock(payload)
+      setStatusMessage(result.message || 'Busy block added successfully.')
+      await refreshDashboard()
+      setIsBusyModalOpen(false)
+      setBusyBlockForm({ date: busyBlockForm.date, start_time: '12:00', end_time: '13:00' })
     })
   }
 
@@ -467,8 +492,9 @@ function App() {
   const scheduledMinutes = selectedDay.scheduled_minutes ?? 0
   const unusedMinutes = selectedDay.unused_minutes ?? 0
 
-  // Availability windows on the selected date
+  // Availability windows and busy blocks on the selected date
   const selectedDayAvailability = availability.filter((w) => w.date === activeDate)
+  const selectedDayBusyBlocks = timeBlocks.filter((b) => b.date === activeDate && b.type === 'busy')
 
   // Weekly availability preview across 7-day horizon
   const weeklyPreview = horizonDays
@@ -548,6 +574,7 @@ function App() {
   const onSelectDate = (newDate) => {
     setSelectedDate(newDate)
     setAvailabilityForm((prev) => ({ ...prev, date: newDate }))
+    setBusyBlockForm((prev) => ({ ...prev, date: newDate }))
   }
 
   // Open Task Details Panel
@@ -1202,6 +1229,19 @@ function App() {
                     <button className="icon-button" type="button" aria-label={`Remove window ${window.start_time} to ${window.end_time}`} onClick={() => handleAvailabilityDelete(window)} disabled={Boolean(busy)} title="Remove window">×</button>
                   </div>
                 )) : <p className="empty-note">No availability windows configured for {selectedDay.short_date || activeDate}.</p>}
+                {selectedDayBusyBlocks.length ? (
+                  <div className="busy-blocks-sublist" style={{ marginTop: '10px', paddingTop: '8px', borderTop: '1px dashed #253945' }}>
+                    <span style={{ fontSize: '11px', fontWeight: 600, color: '#fca5a5', textTransform: 'uppercase', letterSpacing: '0.04em', display: 'block', marginBottom: '6px' }}>
+                      Busy / External Events ({selectedDayBusyBlocks.length})
+                    </span>
+                    {selectedDayBusyBlocks.map((block, index) => (
+                      <div className="window-row busy-block-row" key={`busy-disp-${block.date}-${block.start_time}-${block.end_time}-${index}`}>
+                        <span className="window-date" style={{ color: '#ef4444' }}>⛔ Busy</span>
+                        <strong>{block.start_time} <span>–</span> {block.end_time}</strong>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
               </div>
               {/* Availability Mode Toggle */}
               <div className="availability-mode-toggle" role="tablist" aria-label="Availability mode">
@@ -1223,6 +1263,15 @@ function App() {
                 >
                   Add weekly availability
                 </button>
+                <button
+                  type="button"
+                  className={`mode-tab ${availabilityMode === 'busy' ? 'active' : ''}`}
+                  onClick={() => setAvailabilityMode('busy')}
+                  role="tab"
+                  aria-selected={availabilityMode === 'busy'}
+                >
+                  Mark busy
+                </button>
               </div>
 
               {availabilityMode === 'single' ? (
@@ -1231,6 +1280,51 @@ function App() {
                   <label className="field-label">From<input type="time" required value={availabilityForm.start_time} onChange={(event) => setAvailabilityForm({ ...availabilityForm, start_time: event.target.value })} /></label>
                   <label className="field-label">To<input type="time" required value={availabilityForm.end_time} onChange={(event) => setAvailabilityForm({ ...availabilityForm, end_time: event.target.value })} /></label>
                   <button className="button button-small" type="submit" disabled={Boolean(busy)}>{busy === 'availability' ? 'Adding…' : 'Add window'}</button>
+                </form>
+              ) : availabilityMode === 'busy' ? (
+                <form className="busy-block-form" onSubmit={handleBusyBlockSubmit}>
+                  <div className="three-fields">
+                    <label className="field-label">
+                      Date
+                      <input
+                        type="date"
+                        required
+                        value={busyBlockForm.date}
+                        onChange={(event) => setBusyBlockForm({ ...busyBlockForm, date: event.target.value })}
+                      />
+                    </label>
+                    <label className="field-label">
+                      From
+                      <input
+                        type="time"
+                        required
+                        value={busyBlockForm.start_time}
+                        onChange={(event) => setBusyBlockForm({ ...busyBlockForm, start_time: event.target.value })}
+                      />
+                    </label>
+                    <label className="field-label">
+                      To
+                      <input
+                        type="time"
+                        required
+                        value={busyBlockForm.end_time}
+                        onChange={(event) => setBusyBlockForm({ ...busyBlockForm, end_time: event.target.value })}
+                      />
+                    </label>
+                  </div>
+                  <div style={{ display: 'flex', gap: '8px', marginTop: '10px' }}>
+                    <button className="button button-small" type="submit" disabled={Boolean(busy)}>
+                      {busy === 'busy-block' ? 'Marking busy…' : 'Mark busy block'}
+                    </button>
+                    <button
+                      className="button button-quiet button-small"
+                      type="button"
+                      onClick={() => setAvailabilityMode('single')}
+                      disabled={Boolean(busy)}
+                    >
+                      Cancel
+                    </button>
+                  </div>
                 </form>
               ) : (
                 <form className="weekly-availability-form" onSubmit={handleWeeklyAvailabilitySubmit}>
@@ -1395,6 +1489,7 @@ function App() {
               <span><i className="legend-dot task-dot" />{taskEntries.length} tasks</span>
               <span><i className="legend-dot break-dot" />{breakEntries.length} breaks</span>
               <span><i className="legend-dot unscheduled-dot" />{unscheduledEntries.length} unplaced</span>
+              {selectedDayBusyBlocks.length ? <span><i className="legend-dot busy-dot" />{selectedDayBusyBlocks.length} busy</span> : null}
             </div>
             {schedule.length ? (
               <div className="timeline-list">
@@ -1687,6 +1782,17 @@ function App() {
             </div>
             <div className="calendar-actions">
               <div className="live-status"><span className="status-dot" />{statusMessage}</div>
+              <button
+                className="button button-secondary"
+                type="button"
+                onClick={() => {
+                  setBusyBlockForm((prev) => ({ ...prev, date: activeDate }))
+                  setIsBusyModalOpen(true)
+                }}
+                disabled={Boolean(busy)}
+              >
+                + Mark busy
+              </button>
               <button className="button button-quiet" type="button" onClick={handleSchedule} disabled={Boolean(busy)}>
                 {busy === 'schedule' ? 'Refreshing…' : 'Refresh plan'}
               </button>
@@ -1754,6 +1860,28 @@ function App() {
                             <span className="cutoff-tag">Cutoff {settings.end_of_day}</span>
                           </div>
                         ) : null}
+
+                        {/* Busy blocks */}
+                        {(() => {
+                          const dayBusy = timeBlocks.filter((b) => b.date === day.date && b.type === 'busy')
+                          return dayBusy.map((b, idx) => {
+                            const bStart = timeToMinutes(b.start_time)
+                            const bEnd = timeToMinutes(b.end_time)
+                            if (bEnd <= bStart) return null
+                            const top = (bStart - GRID_START_HOUR * 60) * PIXELS_PER_MINUTE
+                            const height = (bEnd - bStart) * PIXELS_PER_MINUTE
+                            return (
+                              <div
+                                key={`cal-busy-${b.date}-${b.start_time}-${b.end_time}-${idx}`}
+                                className="calendar-busy-block"
+                                style={{ top: `${Math.max(0, top)}px`, height: `${Math.max(0, height)}px` }}
+                                title={`Busy / Committed ${b.start_time} - ${b.end_time}`}
+                              >
+                                <span className="busy-label">⛔ Busy {b.start_time}–{b.end_time}</span>
+                              </div>
+                            )
+                          })
+                        })()}
 
                         {/* Availability windows */}
                         {dayAvail.map((win, idx) => {
@@ -2044,6 +2172,67 @@ function App() {
           </div>
         </main>
       )}
+
+      {/* Modal Dialog for Mark Busy Time */}
+      {isBusyModalOpen ? (
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="busy-modal-title">
+          <div className="modal-card">
+            <h3 id="busy-modal-title">Mark busy time block</h3>
+            <p className="modal-description" style={{ fontSize: '13px', color: '#94a3b8', marginBottom: '14px' }}>
+              Reserve time for external appointments or commitments. The scheduler will not place tasks during this time.
+            </p>
+            {error ? <div className="error-banner" role="alert" style={{ marginBottom: '14px' }}>{error}</div> : null}
+            <form onSubmit={handleBusyBlockSubmit} className="form-stack">
+              <label className="field-label">
+                Date
+                <input
+                  type="date"
+                  required
+                  value={busyBlockForm.date}
+                  onChange={(e) => setBusyBlockForm({ ...busyBlockForm, date: e.target.value })}
+                />
+              </label>
+              <div className="two-fields">
+                <label className="field-label">
+                  From
+                  <input
+                    type="time"
+                    required
+                    value={busyBlockForm.start_time}
+                    onChange={(e) => setBusyBlockForm({ ...busyBlockForm, start_time: e.target.value })}
+                  />
+                </label>
+                <label className="field-label">
+                  To
+                  <input
+                    type="time"
+                    required
+                    value={busyBlockForm.end_time}
+                    onChange={(e) => setBusyBlockForm({ ...busyBlockForm, end_time: e.target.value })}
+                  />
+                </label>
+              </div>
+              <div className="modal-actions">
+                <button
+                  className="button button-primary"
+                  type="submit"
+                  disabled={Boolean(busy)}
+                >
+                  {busy === 'busy-block' ? 'Marking busy…' : 'Mark busy block'}
+                </button>
+                <button
+                  className="button button-quiet"
+                  type="button"
+                  onClick={() => { setIsBusyModalOpen(false); setError(''); }}
+                  disabled={Boolean(busy)}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
 
       {/* Modal Dialog for In-Place Task Editing */}
       {editingTask ? (
