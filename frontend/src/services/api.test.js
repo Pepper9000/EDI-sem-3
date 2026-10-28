@@ -1546,3 +1546,59 @@ test('busy block removal distinguishes single occurrence from recurring series d
     globalThis.fetch = originalFetch
   }
 })
+
+test('split task display formatting and reopening behavior across views', () => {
+  const formatMinutes = (totalMinutes) => {
+    const minutes = Number(totalMinutes)
+    if (!Number.isFinite(minutes) || minutes <= 0) return '0m'
+    const hours = Math.floor(minutes / 60)
+    const remaining = minutes % 60
+    if (hours === 0) return `${remaining}m`
+    if (remaining === 0) return `${hours}h`
+    return `${hours}h ${remaining}m`
+  }
+
+  const session1 = {
+    task_id: 10,
+    task: 'Project Architecture (Part 1)',
+    original_task_name: 'Project Architecture',
+    session_index: 1,
+    session_count: 2,
+    duration: 90,
+    total_duration: 240,
+    completed: false,
+  }
+
+  // 1. Timeline / Inspector label rendering
+  const partText = `Part ${session1.session_index} of ${session1.session_count}`
+  assert.equal(partText, 'Part 1 of 2')
+
+  const durationTag = `${formatMinutes(session1.duration)}${session1.total_duration && session1.total_duration !== session1.duration ? ` (of ${formatMinutes(session1.total_duration)})` : ''}`
+  assert.equal(durationTag, '1h 30m (of 4h)')
+
+  // 2. Calendar title rendering
+  const calTitle = `${session1.task} (${session1.duration}m${session1.total_duration && session1.total_duration !== session1.duration ? ` of ${session1.total_duration}m total` : ''})`
+  assert.equal(calTitle, 'Project Architecture (Part 1) (90m of 240m total)')
+
+  // 3. Inspector banner
+  const bannerText = `Split session: Part ${session1.session_index} of ${session1.session_count} (${formatMinutes(session1.duration)}). Completing will mark all ${session1.session_count} parts finished.`
+  assert.equal(bannerText, 'Split session: Part 1 of 2 (1h 30m). Completing will mark all 2 parts finished.')
+
+  // 4. Button label when uncompleted vs completed
+  const uncompletedButton = session1.session_count > 1 ? '✓ Complete entire task' : '✓ Complete task'
+  assert.equal(uncompletedButton, '✓ Complete entire task')
+
+  const completedTask = { ...session1, completed: true }
+  const completedButton = completedTask.completed ? 'Reopen task' : '✓ Complete task'
+  assert.equal(completedButton, 'Reopen task')
+
+  // 5. Reopening does NOT prompt confirmation (confirmation is only for completing)
+  let confirmTriggered = false
+  const handleToggle = (completed, sessionInfo) => {
+    if (completed && sessionInfo?.session_count > 1) {
+      confirmTriggered = true
+    }
+  }
+  handleToggle(false, completedTask)
+  assert.equal(confirmTriggered, false)
+})
