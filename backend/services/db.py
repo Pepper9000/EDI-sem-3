@@ -63,6 +63,7 @@ def _migrate_to_tenant_aware_schema(conn: sqlite3.Connection) -> None:
                     email TEXT UNIQUE COLLATE NOCASE,
                     hashed_password TEXT,
                     is_active INTEGER NOT NULL DEFAULT 1,
+                    token_version INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL DEFAULT (datetime('now'))
                 );
             """)
@@ -312,12 +313,19 @@ def init_db(db_path: Path | str | None = None) -> None:
                     email TEXT UNIQUE COLLATE NOCASE,
                     hashed_password TEXT,
                     is_active INTEGER NOT NULL DEFAULT 1,
+                    token_version INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL DEFAULT (datetime('now'))
                 );
             """)
+
+            cursor = conn.execute("PRAGMA table_info(users)")
+            user_cols = {row["name"] for row in cursor.fetchall()}
+            if "token_version" not in user_cols:
+                conn.execute("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1;")
+
             conn.execute("""
-                INSERT OR IGNORE INTO users (id, username, email, hashed_password, is_active)
-                VALUES (1, 'legacy_owner', NULL, NULL, 1);
+                INSERT OR IGNORE INTO users (id, username, email, hashed_password, is_active, token_version)
+                VALUES (1, 'legacy_owner', NULL, NULL, 1, 1);
             """)
 
             conn.execute("""
@@ -469,7 +477,7 @@ def get_user_by_id(user_id: int, db_path: Path | str | None = None) -> dict[str,
     conn = get_connection(db_path)
     try:
         cursor = conn.execute(
-            "SELECT id, username, email, hashed_password, is_active, created_at FROM users WHERE id = ?",
+            "SELECT id, username, email, hashed_password, is_active, token_version, created_at FROM users WHERE id = ?",
             (user_id,),
         )
         row = cursor.fetchone()
@@ -482,11 +490,63 @@ def get_user_by_username(username: str, db_path: Path | str | None = None) -> di
     conn = get_connection(db_path)
     try:
         cursor = conn.execute(
-            "SELECT id, username, email, hashed_password, is_active, created_at FROM users WHERE username = ?",
+            "SELECT id, username, email, hashed_password, is_active, token_version, created_at FROM users WHERE username = ? COLLATE NOCASE",
             (username.strip(),),
         )
         row = cursor.fetchone()
         return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def get_user_by_email(email: str, db_path: Path | str | None = None) -> dict[str, Any] | None:
+    conn = get_connection(db_path)
+    try:
+        cursor = conn.execute(
+            "SELECT id, username, email, hashed_password, is_active, token_version, created_at FROM users WHERE email = ? COLLATE NOCASE",
+            (email.strip(),),
+        )
+        row = cursor.fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def increment_token_version(user_id: int, db_path: Path | str | None = None) -> int:
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            cursor = conn.execute(
+                "UPDATE users SET token_version = token_version + 1 WHERE id = ?",
+                (user_id,),
+            )
+            if cursor.rowcount == 0:
+                return 0
+            cur = conn.execute("SELECT token_version FROM users WHERE id = ?", (user_id,))
+            row = cur.fetchone()
+            return row["token_version"] if row else 0
+    finally:
+        conn.close()
+
+
+def claim_legacy_owner(
+    username: str,
+    hashed_password: str,
+    email: str | None = None,
+    db_path: Path | str | None = None,
+) -> bool:
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            cursor = conn.execute(
+                """
+                UPDATE users
+                SET username = ?, hashed_password = ?, email = COALESCE(?, email)
+                WHERE id = ? AND hashed_password IS NULL
+                """,
+                (username.strip(), hashed_password, email.strip() if email else None, LEGACY_OWNER_ID),
+            )
+            return cursor.rowcount == 1
     finally:
         conn.close()
 

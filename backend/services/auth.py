@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
+import re
 import secrets
 from typing import Any
 
@@ -18,6 +19,8 @@ MAX_PASSWORD_LENGTH = 128
 MIN_USERNAME_LENGTH = 3
 MAX_USERNAME_LENGTH = 50
 MIN_SECRET_LENGTH = 32
+
+USERNAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{3,50}$")
 
 # Runtime dummy hash generated using disposable random data.
 # Shares exact Argon2id parameters (m, t, p) as legitimate hashes for constant-time dummy verification.
@@ -138,6 +141,7 @@ def get_jwt_secret(secret_file_path: Path | None = None) -> str:
 def create_access_token(
     user_id: int,
     username: str,
+    token_version: int = 1,
     expires_delta: timedelta | None = None,
     secret: str | None = None,
 ) -> str:
@@ -153,6 +157,7 @@ def create_access_token(
     payload = {
         "sub": str(user_id),
         "username": username,
+        "token_version": token_version,
         "exp": int(expire.timestamp()),
         "iat": int(now.timestamp()),
     }
@@ -203,5 +208,10 @@ def validate_username_policy(username: str) -> str:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Username must not exceed {MAX_USERNAME_LENGTH} characters.",
+        )
+    if not USERNAME_PATTERN.fullmatch(cleaned):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Username must contain only ASCII letters, digits, underscores, and hyphens.",
         )
     return cleaned

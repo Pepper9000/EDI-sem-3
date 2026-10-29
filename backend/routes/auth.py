@@ -1,3 +1,4 @@
+import logging
 import sqlite3
 from typing import Any
 
@@ -8,6 +9,7 @@ from services import auth, db
 from services.limiter import limiter
 from services.state import get_active_db_path, get_current_user
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
@@ -44,15 +46,23 @@ def register(request: Request, body: RegisterRequest):
     active_db = get_active_db_path()
     db.init_db(active_db)
 
-    # Case-insensitive duplicate check
-    existing = db.get_user_by_username(clean_username, db_path=active_db)
-    if existing:
+    # Consistent generic registration conflict response prevents account enumeration
+    existing_user = db.get_user_by_username(clean_username, db_path=active_db)
+    if existing_user:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Username is already taken",
+            detail="Username or email is already taken",
         )
 
     clean_email = body.email.strip() if body.email else None
+    if clean_email:
+        existing_email = db.get_user_by_email(clean_email, db_path=active_db)
+        if existing_email:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Username or email is already taken",
+            )
+
     hashed = auth.hash_password(body.password)
 
     try:
@@ -63,18 +73,33 @@ def register(request: Request, body: RegisterRequest):
             is_active=True,
             db_path=active_db,
         )
-    except sqlite3.IntegrityError:
+    except sqlite3.IntegrityError as exc:
+        err_msg = str(exc).lower()
+        if "unique constraint failed" in err_msg and ("users.username" in err_msg or "users.email" in err_msg):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Username or email is already taken",
+            ) from exc
+        logger.error("Database integrity error during user creation: %s", exc)
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Username is already taken",
-        )
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Database error: An internal database error occurred.",
+        ) from exc
+    except Exception as exc:
+        logger.error("Unexpected database error during user creation: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Database error: An internal database error occurred.",
+        ) from exc
 
     # Initialize default settings for user
     db.init_user_default_settings(user_id, db_path=active_db)
 
-    # Issue access token for instant session
-    token = auth.create_access_token(user_id=user_id, username=clean_username)
     new_user = db.get_user_by_id(user_id, db_path=active_db)
+    token_ver = new_user.get("token_version", 1) if new_user else 1
+
+    # Issue access token for instant session
+    token = auth.create_access_token(user_id=user_id, username=clean_username, token_version=token_ver)
 
     return TokenResponse(
         access_token=token,
@@ -129,7 +154,8 @@ def login(request: Request, body: LoginRequest):
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    token = auth.create_access_token(user_id=user["id"], username=user["username"])
+    token_ver = user.get("token_version", 1)
+    token = auth.create_access_token(user_id=user["id"], username=user["username"], token_version=token_ver)
 
     return TokenResponse(
         access_token=token,
@@ -141,6 +167,18 @@ def login(request: Request, body: LoginRequest):
             created_at=str(user.get("created_at") or ""),
         ),
     )
+
+
+@router.post("/logout")
+def logout(current_user: dict[str, Any] = Depends(get_current_user)):
+    """Invalidate all outstanding access tokens for the authenticated user by incrementing token_version.
+
+    Note: This server-side token revocation invalidates all active sessions/tokens
+    for this user across all devices and browser tabs, not just the current tab.
+    """
+    active_db = get_active_db_path()
+    db.increment_token_version(current_user["id"], db_path=active_db)
+    return {"message": "Successfully logged out. All active sessions have been invalidated."}
 
 
 @router.get("/me", response_model=UserProfileResponse)

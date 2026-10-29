@@ -1,9 +1,12 @@
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException
 
 from models.schemas import Energy, WearableData
 from services import db
 from services.state import UserState, get_user_state
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -14,7 +17,11 @@ def set_energy(energy: Energy, user_state: UserState = Depends(get_user_state)):
             "current_energy", str(energy.level), user_id=user_state.user_id, db_path=user_state.db_path
         )
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
+        logger.error("Database error updating energy: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail="Database error: An internal database error occurred.",
+        ) from exc
     user_state.current_energy = energy.level
     return {"message": "Energy level updated", "energy": user_state.current_energy}
 
@@ -31,7 +38,11 @@ def add_wearable_data(data: WearableData, user_state: UserState = Depends(get_us
             "wearable_data", data.model_dump_json(), user_id=user_state.user_id, db_path=user_state.db_path
         )
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
+        logger.error("Database error saving wearable data: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail="Database error: An internal database error occurred.",
+        ) from exc
     user_state.wearable_data = data
     return {"message": "Wearable data received successfully", "data": user_state.wearable_data}
 

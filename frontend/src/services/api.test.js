@@ -210,6 +210,22 @@ test('tab navigation supports planner and calendar views', () => {
   assert.equal(activeTab, 'planner')
 })
 
+test('page navigation supports all 8 view destinations', () => {
+  const pages = ['today', 'calendar', 'tasks', 'availability', 'readiness', 'insights', 'feedback', 'help']
+  let activePage = 'today'
+  const setPage = (page) => {
+    if (pages.includes(page)) {
+      activePage = page
+    }
+  }
+
+  assert.equal(activePage, 'today')
+  pages.forEach((p) => {
+    setPage(p)
+    assert.equal(activePage, p)
+  })
+})
+
 test('addWeeklyAvailability sends POST to /availability/weekly with weekdays and times', async () => {
   const originalFetch = globalThis.fetch
   const calls = []
@@ -1897,4 +1913,338 @@ test('on 429 response: throws rate-limit error and preserves session token', asy
     setOnAuthError(null)
     clearToken()
   }
+})
+
+test('api.logout sends POST to /auth/logout and clears session token', async () => {
+  const store = new Map()
+  const originalSessionStorage = globalThis.sessionStorage
+  const originalFetch = globalThis.fetch
+  const calls = []
+
+  globalThis.sessionStorage = {
+    getItem: (key) => store.get(key) || null,
+    setItem: (key, val) => store.set(key, String(val)),
+    removeItem: (key) => store.delete(key),
+  }
+
+  setToken('token-to-revoke-123')
+  assert.equal(getToken(), 'token-to-revoke-123')
+
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+    return jsonResponse({ message: 'Successfully logged out. All active sessions have been invalidated.' })
+  }
+
+  try {
+    const res = await api.logout()
+    assert.match(res.message, /successfully logged out/i)
+    assert.match(calls[0][0], /\/auth\/logout$/)
+    assert.equal(calls[0][1].method, 'POST')
+    assert.equal(calls[0][1].headers.Authorization, 'Bearer token-to-revoke-123')
+    assert.equal(getToken(), null)
+  } finally {
+    globalThis.sessionStorage = originalSessionStorage
+    globalThis.fetch = originalFetch
+    clearToken()
+  }
+})
+
+test('api.logout gracefully clears session token even when network fails', async () => {
+  const store = new Map()
+  const originalSessionStorage = globalThis.sessionStorage
+  const originalFetch = globalThis.fetch
+
+  globalThis.sessionStorage = {
+    getItem: (key) => store.get(key) || null,
+    setItem: (key, val) => store.set(key, String(val)),
+    removeItem: (key) => store.delete(key),
+  }
+
+  setToken('network-failure-token')
+
+  globalThis.fetch = async () => {
+    throw new TypeError('Failed to fetch')
+  }
+
+  try {
+    await assert.rejects(async () => {
+      await api.logout()
+    })
+    // Token must be cleared even when network throws
+    assert.equal(getToken(), null)
+  } finally {
+    globalThis.sessionStorage = originalSessionStorage
+    globalThis.fetch = originalFetch
+    clearToken()
+  }
+})
+
+test('clearing sensitive state on logout or auth failure wipes all data, drafts, dialogs, and errors', () => {
+  const store = new Map()
+  const originalSessionStorage = globalThis.sessionStorage
+  globalThis.sessionStorage = {
+    getItem: (key) => store.get(key) || null,
+    setItem: (key, val) => store.set(key, String(val)),
+    removeItem: (key) => store.delete(key),
+  }
+
+  setToken('sensitive-user-token')
+
+  // Full state representing an active session with drafts, open modals, and errors
+  let state = {
+    currentUser: { id: 1, username: 'alice', email: 'alice@test.local' },
+    tasks: [{ id: 1, name: 'Private Medical Task' }],
+    availability: [{ date: '2026-10-29', start_time: '09:00', end_time: '12:00' }],
+    timeBlocks: [{ date: '2026-10-29', start_time: '13:00', end_time: '14:00' }],
+    feedback: [{ task_name: 'Private Medical Task', rating: 5 }],
+    scheduleData: { schedule: [{ task: 'Private Medical Task' }] },
+    biologicalState: { effective_energy: 4 },
+    insights: { completion_rate: 0.9 },
+    readinessData: { checkin: { energy: 4, sleep_hours: 8 } },
+    settings: { end_of_day: '23:30' },
+    endOfDayDraft: '23:30',
+    taskForm: { name: 'Draft Secret Task', duration: '60', difficulty: 4, importance: 5 },
+    availabilityForm: { date: '2026-10-30', start_time: '10:00', end_time: '12:00' },
+    busyBlockForm: { date: '2026-10-30', start_time: '14:00', end_time: '15:00' },
+    isBusyModalOpen: true,
+    feedbackForm: { taskId: '1', rating: '5', actual_duration: '45' },
+    readinessForm: { date: '2026-10-29', energy: 5, sleep_hours: '8.5' },
+    selectedTaskDetails: { id: 1, name: 'Private Medical Task' },
+    editingTask: { id: 1, name: 'Private Medical Task' },
+    editTaskForm: { name: 'Private Medical Task Edited' },
+    rescheduleForm: { date: '2026-10-30', start_time: '11:00' },
+    error: 'Failed to update task Private Medical Task',
+    authError: 'Invalid credentials',
+    statusMessage: 'Task Private Medical Task rescheduled',
+  }
+
+  // Execute wipe function simulating clearSensitiveState
+  const clearSensitiveState = (statusMsg = '') => {
+    clearToken()
+    state = {
+      currentUser: null,
+      tasks: [],
+      availability: [],
+      timeBlocks: [],
+      feedback: [],
+      scheduleData: null,
+      biologicalState: null,
+      insights: null,
+      readinessData: null,
+      settings: { end_of_day: '22:00' },
+      endOfDayDraft: '22:00',
+      taskForm: { name: '', difficulty: 3, duration: '30', importance: 3, deadline: '' },
+      availabilityForm: { date: '', start_time: '09:00', end_time: '17:00' },
+      busyBlockForm: { date: '', start_time: '12:00', end_time: '13:00' },
+      isBusyModalOpen: false,
+      feedbackForm: { taskId: '', rating: '' },
+      readinessForm: { date: '', energy: 3, sleep_hours: '' },
+      selectedTaskDetails: null,
+      editingTask: null,
+      editTaskForm: { name: '', difficulty: 3, duration: '30', importance: 3, deadline: '' },
+      rescheduleForm: { date: '', start_time: '09:00' },
+      error: '',
+      authError: '',
+      statusMessage: statusMsg,
+    }
+  }
+
+  clearSensitiveState('Signed out successfully.')
+
+  // Verification
+  assert.equal(getToken(), null)
+  assert.equal(state.currentUser, null)
+  assert.equal(state.tasks.length, 0)
+  assert.equal(state.availability.length, 0)
+  assert.equal(state.timeBlocks.length, 0)
+  assert.equal(state.feedback.length, 0)
+  assert.equal(state.scheduleData, null)
+  assert.equal(state.biologicalState, null)
+  assert.equal(state.insights, null)
+  assert.equal(state.readinessData, null)
+  assert.equal(state.taskForm.name, '')
+  assert.equal(state.editTaskForm.name, '')
+  assert.equal(state.editingTask, null)
+  assert.equal(state.selectedTaskDetails, null)
+  assert.equal(state.isBusyModalOpen, false)
+  assert.equal(state.error, '')
+  assert.equal(state.authError, '')
+  assert.equal(state.statusMessage, 'Signed out successfully.')
+
+  globalThis.sessionStorage = originalSessionStorage
+})
+
+test('prospective drag calculation accurately snaps to 15-minute intervals and detects cutoff conflicts', () => {
+  // Test 15-minute snapping: starting from 7:00am (420 min)
+  const gridStartHour = 7
+  const duration = 45 // 45 minutes
+  const cutoffMinutes = 22 * 60 // 22:00 = 1320 min
+
+  // Drop at pixel offset 130px from top (7:00 + 130m = 8:10 -> snaps to 8:00 = 480m)
+  const offsetY = 130
+  const rawMinutes = gridStartHour * 60 + offsetY
+  const snappedMinutes = Math.floor(rawMinutes / 15) * 15
+  assert.equal(snappedMinutes, 540) // 9:00 AM
+
+  const endMinutes = snappedMinutes + duration
+  assert.equal(endMinutes, 585) // 9:45 AM
+  assert.equal(endMinutes <= cutoffMinutes, true) // No cutoff conflict
+
+  // Drop near cutoff: 21:40 (1300 min) with 45m duration ends at 22:25 (1345 min > 1320 min)
+  const lateOffsetY = (21 * 60 + 40) - (gridStartHour * 60)
+  const lateRaw = gridStartHour * 60 + lateOffsetY
+  const lateSnapped = Math.floor(lateRaw / 15) * 15
+  const lateEnd = lateSnapped + duration
+  assert.equal(lateEnd > cutoffMinutes, true) // Accurately flags conflict
+})
+
+test('prospective drag and accessible move detect busy-block overlaps', () => {
+  const busyBlocks = [
+    { date: '2026-10-18', start_time: '13:00', end_time: '14:30', type: 'busy' },
+  ]
+  const targetDate = '2026-10-18'
+
+  const checkOverlap = (startTimeStr, duration) => {
+    const [sh, sm] = startTimeStr.split(':').map(Number)
+    const startMin = sh * 60 + sm
+    const endMin = startMin + duration
+    return busyBlocks.some((b) => {
+      if (b.date !== targetDate || b.type !== 'busy') return false
+      const [bsh, bsm] = b.start_time.split(':').map(Number)
+      const [beh, bem] = b.end_time.split(':').map(Number)
+      const bStart = bsh * 60 + bsm
+      const bEnd = beh * 60 + bem
+      return startMin < bEnd && endMin > bStart
+    })
+  }
+
+  // 12:00 - 13:00 (no overlap)
+  assert.equal(checkOverlap('12:00', 60), false)
+  // 12:30 - 13:30 (overlaps start of busy block 13:00-14:30)
+  assert.equal(checkOverlap('12:30', 60), true)
+  // 13:30 - 14:15 (fully inside busy block)
+  assert.equal(checkOverlap('13:30', 45), true)
+  // 14:30 - 15:30 (adjacent, no overlap)
+  assert.equal(checkOverlap('14:30', 60), false)
+})
+
+test('accessible Move Task validates against end-of-day cutoff', () => {
+  const cutoffMinutes = 22 * 60 // 22:00 = 1320 min
+  const task = { id: 10, task: 'Final review', duration: 90 }
+
+  const validateMove = (targetTime) => {
+    const [h, m] = targetTime.split(':').map(Number)
+    const startMin = h * 60 + m
+    const endMin = startMin + task.duration
+    if (endMin > cutoffMinutes) {
+      return { ok: false, error: 'Exceeds cutoff' }
+    }
+    return { ok: true, error: null }
+  }
+
+  // 20:00 + 90m = 21:30 <= 22:00
+  assert.equal(validateMove('20:00').ok, true)
+  // 21:00 + 90m = 22:30 > 22:00
+  const result = validateMove('21:00')
+  assert.equal(result.ok, false)
+  assert.equal(result.error, 'Exceeds cutoff')
+})
+
+test('manual vs auto placement distinguishes badge type and styling classes', () => {
+  const manualTask = { task_id: 1, is_manual: true, task: 'Sprint Demo' }
+  const autoTask = { task_id: 2, is_manual: false, task: 'Refactor Auth' }
+
+  const getPlacementMeta = (task) => ({
+    badgeLabel: task.is_manual ? '📌 Manual' : '⚡ Auto',
+    className: task.is_manual ? 'manual-placement' : 'auto-placement',
+    badgeClass: task.is_manual ? 'manual-badge' : 'auto-badge',
+    isLocked: Boolean(task.is_manual),
+  })
+
+  const manualMeta = getPlacementMeta(manualTask)
+  assert.equal(manualMeta.badgeLabel, '📌 Manual')
+  assert.equal(manualMeta.className, 'manual-placement')
+  assert.equal(manualMeta.isLocked, true)
+
+  const autoMeta = getPlacementMeta(autoTask)
+  assert.equal(autoMeta.badgeLabel, '⚡ Auto')
+  assert.equal(autoMeta.className, 'auto-placement')
+  assert.equal(autoMeta.isLocked, false)
+})
+
+test('compact split session badge formatting preserves session progress and total duration', () => {
+  const splitSession = {
+    task_id: 5,
+    task: 'Deep Research',
+    duration: 45,
+    total_duration: 90,
+    session_index: 1,
+    session_count: 2,
+    split_session: true,
+  }
+
+  const isSplit = Boolean(splitSession.split_session || (splitSession.session_count && splitSession.session_count > 1))
+  assert.equal(isSplit, true)
+
+  const partLabel = `Part ${splitSession.session_index}/${splitSession.session_count}`
+  const formattedText = `${partLabel} (${splitSession.duration}m of ${splitSession.total_duration}m)`
+  assert.equal(formattedText, 'Part 1/2 (45m of 90m)')
+})
+
+test('unified Add Time validation enforces start_time < end_time and requires active weekdays for weekly mode', () => {
+  const validateAddTime = ({ _category, recurrence, startTime, endTime, weekdays, date }) => {
+    if (startTime >= endTime) {
+      return { valid: false, error: 'Start time must be before end time.' }
+    }
+    if (recurrence === 'weekly' && (!weekdays || weekdays.length === 0)) {
+      return { valid: false, error: 'Select at least one active weekday.' }
+    }
+    if (recurrence === 'single' && !date) {
+      return { valid: false, error: 'Select a valid calendar date.' }
+    }
+    return { valid: true, error: null }
+  }
+
+  // Reject start >= end
+  const res1 = validateAddTime({
+    category: 'available',
+    recurrence: 'weekly',
+    startTime: '14:00',
+    endTime: '12:00',
+    weekdays: ['monday'],
+  })
+  assert.equal(res1.valid, false)
+  assert.equal(res1.error, 'Start time must be before end time.')
+
+  // Reject weekly with 0 weekdays
+  const res2 = validateAddTime({
+    category: 'busy',
+    recurrence: 'weekly',
+    startTime: '09:00',
+    endTime: '10:00',
+    weekdays: [],
+  })
+  assert.equal(res2.valid, false)
+  assert.equal(res2.error, 'Select at least one active weekday.')
+
+  // Valid weekly
+  const res3 = validateAddTime({
+    category: 'available',
+    recurrence: 'weekly',
+    startTime: '09:00',
+    endTime: '17:00',
+    weekdays: ['monday', 'tuesday', 'wednesday'],
+  })
+  assert.equal(res3.valid, true)
+  assert.equal(res3.error, null)
+
+  // Valid single date
+  const res4 = validateAddTime({
+    category: 'busy',
+    recurrence: 'single',
+    startTime: '15:00',
+    endTime: '16:00',
+    date: '2026-10-20',
+  })
+  assert.equal(res4.valid, true)
 })

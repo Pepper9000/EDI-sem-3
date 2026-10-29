@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException
 
 from ml.personalization import evaluate_model, train_model
@@ -6,6 +8,7 @@ from services import db
 from services.insights import calculate_productivity_insights
 from services.state import UserState, get_user_state
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -14,7 +17,11 @@ def add_feedback(feedback: Feedback, user_state: UserState = Depends(get_user_st
     try:
         db.add_feedback(feedback, user_id=user_state.user_id, db_path=user_state.db_path)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
+        logger.error("Database error recording feedback: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail="Database error: An internal database error occurred.",
+        ) from exc
     user_state.feedback_data.append(feedback)
     return {"message": "Feedback recorded successfully", "feedback": feedback}
 
@@ -29,7 +36,11 @@ def clear_feedback(user_state: UserState = Depends(get_user_state)):
     try:
         db.clear_feedback(user_id=user_state.user_id, db_path=user_state.db_path)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
+        logger.error("Database error clearing feedback: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail="Database error: An internal database error occurred.",
+        ) from exc
     user_state.feedback_data.clear()
     return {"message": "All feedback cleared"}
 

@@ -1,4 +1,5 @@
 from datetime import datetime, date as dt_date
+import logging
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from models.schemas import DailyCheckIn
@@ -6,6 +7,7 @@ from services import db
 from services.readiness import calculate_readiness
 from services.state import UserState, get_user_state
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -70,7 +72,11 @@ def record_daily_checkin(checkin: DailyCheckIn, user_state: UserState = Depends(
     try:
         db.save_daily_checkin(checkin, user_id=user_state.user_id, db_path=user_state.db_path)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
+        logger.error("Database error saving daily checkin: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail="Database error: An internal database error occurred.",
+        ) from exc
 
     # Sync state
     user_state.set_daily_checkin(checkin)
@@ -81,7 +87,11 @@ def record_daily_checkin(checkin: DailyCheckIn, user_state: UserState = Depends(
                 "current_energy", str(checkin.energy), user_id=user_state.user_id, db_path=user_state.db_path
             )
         except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
+            logger.error("Database error updating energy setting from checkin: %s", exc)
+            raise HTTPException(
+                status_code=500,
+                detail="Database error: An internal database error occurred.",
+            ) from exc
 
     readiness = calculate_readiness(
         energy=checkin.energy,

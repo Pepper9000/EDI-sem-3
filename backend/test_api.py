@@ -1,8 +1,9 @@
 from datetime import date, datetime, timedelta
 from pathlib import Path
 import sqlite3
-import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
+import pytest
 
 from main import app
 from models.schemas import Availability, DailyCheckIn, Task, TimeBlock
@@ -5009,7 +5010,7 @@ def test_auth_register_case_insensitive_duplicate(tmp_path):
         headers={"Authorization": ""},
     )
     assert reg2.status_code == 400
-    assert "Username is already taken" in reg2.json()["detail"]
+    assert "Username or email is already taken" in reg2.json()["detail"]
 
 
 def test_auth_register_password_policy(tmp_path):
@@ -5155,6 +5156,7 @@ def test_unauthenticated_requests_to_every_category_of_protected_endpoint():
         ("GET", "/feedback", None),
         ("GET", "/readiness", None),
         ("GET", "/auth/me", None),
+        ("POST", "/auth/logout", None),
     ]
 
     for method, path, body in endpoints:
@@ -5478,3 +5480,274 @@ def test_jwt_secret_caching_and_persistence(tmp_path, monkeypatch):
     secret2 = auth.get_jwt_secret()
     assert secret2 == "modified_on_disk_secret_32_characters_long_variety!"
     assert secret2 != secret1
+
+
+def test_database_error_non_disclosure(monkeypatch):
+    """Simulated database failures must not disclose table names, SQL details, file paths, or exception text."""
+    sensitive_error_msg = "no such table: secret_internal_records at c:/production/secret_data.db"
+
+    def fake_db_failure(*args, **kwargs):
+        raise sqlite3.OperationalError(sensitive_error_msg)
+
+    # 1. POST /tasks
+    monkeypatch.setattr(db, "add_task", fake_db_failure)
+    res = client.post("/tasks", json={"name": "Test Task", "difficulty": 3, "duration": 30, "importance": 3})
+    assert res.status_code == 500
+    assert res.json()["detail"] == "Database error: An internal database error occurred."
+    assert "secret_internal_records" not in res.text
+    assert "c:/production" not in res.text
+    assert sensitive_error_msg not in res.text
+
+    # 2. PUT /settings
+    monkeypatch.setattr(db, "set_setting", fake_db_failure)
+    res_set = client.put("/settings", json={"end_of_day": "21:00"})
+    assert res_set.status_code == 500
+    assert res_set.json()["detail"] == "Database error: An internal database error occurred."
+    assert "secret_internal_records" not in res_set.text
+
+    # 3. POST /feedback
+    monkeypatch.setattr(db, "add_feedback", fake_db_failure)
+    res_fb = client.post(
+        "/feedback",
+        json={"task_name": "Test Task", "task_id": 1, "completed": True, "energy": 4, "difficulty": 3, "duration": 30},
+    )
+    assert res_fb.status_code == 500
+    assert res_fb.json()["detail"] == "Database error: An internal database error occurred."
+    assert "secret_internal_records" not in res_fb.text
+
+
+def test_registration_conflict_handling_and_generic_response():
+    """Duplicate usernames and emails must return identical generic 400 response without disclosing email presence."""
+    from services.limiter import limiter
+    limiter.reset()
+
+    # Register initial account
+    reg1 = client.post(
+        "/auth/register",
+        json={"username": "conflict_user", "password": "ConflictPassword123!", "email": "conflict@example.com"},
+        headers={"Authorization": ""},
+    )
+    assert reg1.status_code == 200
+
+    # 1. Duplicate username (exact match)
+    reg_dup_user = client.post(
+        "/auth/register",
+        json={"username": "conflict_user", "password": "AnotherPassword123!", "email": "different@example.com"},
+        headers={"Authorization": ""},
+    )
+    assert reg_dup_user.status_code == 400
+    assert reg_dup_user.json()["detail"] == "Username or email is already taken"
+
+    # 2. Duplicate username (different case)
+    reg_case_user = client.post(
+        "/auth/register",
+        json={"username": "CONFLICT_USER", "password": "AnotherPassword123!", "email": "diff2@example.com"},
+        headers={"Authorization": ""},
+    )
+    assert reg_case_user.status_code == 400
+    assert reg_case_user.json()["detail"] == "Username or email is already taken"
+
+    limiter.reset()
+
+    # 3. Duplicate email (exact match) with different username
+    reg_dup_email = client.post(
+        "/auth/register",
+        json={"username": "unique_username_1", "password": "AnotherPassword123!", "email": "conflict@example.com"},
+        headers={"Authorization": ""},
+    )
+    assert reg_dup_email.status_code == 400
+    assert reg_dup_email.json()["detail"] == "Username or email is already taken"
+
+    # 4. Duplicate email (case-insensitive) with different username
+    reg_case_email = client.post(
+        "/auth/register",
+        json={"username": "unique_username_2", "password": "AnotherPassword123!", "email": "CONFLICT@EXAMPLE.COM"},
+        headers={"Authorization": ""},
+    )
+    assert reg_case_email.status_code == 400
+    assert reg_case_email.json()["detail"] == "Username or email is already taken"
+
+
+def test_registration_non_unique_integrity_error_does_not_mask_as_conflict(monkeypatch):
+    """Integrity errors not related to unique constraints on username or email must return 500, not 400."""
+    def fake_db_not_null(*args, **kwargs):
+        raise sqlite3.IntegrityError("NOT NULL constraint failed: users.is_active")
+
+    monkeypatch.setattr(db, "create_user", fake_db_not_null)
+    res = client.post(
+        "/auth/register",
+        json={"username": "new_unique_user", "password": "ValidPassword123!"},
+        headers={"Authorization": ""},
+    )
+    assert res.status_code == 500
+    assert res.json()["detail"] == "Database error: An internal database error occurred."
+    assert "NOT NULL" not in res.text
+
+
+def test_server_side_token_revocation_and_logout():
+    """Logging out must increment token_version and immediately invalidate all outstanding access tokens."""
+    # 1. Register User A
+    res_a = client.post(
+        "/auth/register",
+        json={"username": "revocation_alpha", "password": "AlphaPassword123!"},
+        headers={"Authorization": ""},
+    )
+    token_a1 = res_a.json()["access_token"]
+    headers_a1 = {"Authorization": f"Bearer {token_a1}"}
+
+    # Register User B
+    res_b = client.post(
+        "/auth/register",
+        json={"username": "revocation_beta", "password": "BetaPassword123!"},
+        headers={"Authorization": ""},
+    )
+    token_b = res_b.json()["access_token"]
+    headers_b = {"Authorization": f"Bearer {token_b}"}
+
+    # Verify both can access /tasks
+    assert client.get("/tasks", headers=headers_a1).status_code == 200
+    assert client.get("/tasks", headers=headers_b).status_code == 200
+
+    # User A logs out
+    logout_res = client.post("/auth/logout", headers=headers_a1)
+    assert logout_res.status_code == 200
+    assert "logged out" in logout_res.json()["message"].lower()
+
+    # User A's token is now revoked
+    revoked_res = client.get("/tasks", headers=headers_a1)
+    assert revoked_res.status_code == 401
+    assert "revoked" in revoked_res.json()["detail"].lower()
+
+    # User B's token is NOT revoked (isolation)
+    assert client.get("/tasks", headers=headers_b).status_code == 200
+
+    # User A logs in again -> gets new token with incremented version
+    login_res = client.post(
+        "/auth/login",
+        json={"username": "revocation_alpha", "password": "AlphaPassword123!"},
+        headers={"Authorization": ""},
+    )
+    token_a2 = login_res.json()["access_token"]
+    assert token_a2 != token_a1
+    headers_a2 = {"Authorization": f"Bearer {token_a2}"}
+
+    # New token works
+    assert client.get("/tasks", headers=headers_a2).status_code == 200
+    # Old token still fails
+    assert client.get("/tasks", headers=headers_a1).status_code == 401
+
+
+def test_token_version_schema_migration_existing_users(tmp_path):
+    """Additive migration safely adds token_version to existing users tables and defaults to 1."""
+    legacy_db = tmp_path / "legacy_v1.db"
+    conn = sqlite3.connect(str(legacy_db))
+    conn.execute("""
+        CREATE TABLE users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT UNIQUE NOT NULL COLLATE NOCASE,
+            email TEXT UNIQUE COLLATE NOCASE,
+            hashed_password TEXT,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+    """)
+    conn.execute("INSERT INTO users (id, username, email) VALUES (1, 'legacy_owner', NULL);")
+    conn.execute("INSERT INTO users (id, username, email) VALUES (2, 'alice', 'alice@test.local');")
+    conn.commit()
+    conn.close()
+
+    # Run init_db which must perform additive migration
+    db.init_db(legacy_db)
+
+    # Verify token_version exists and defaults to 1
+    u1 = db.get_user_by_id(1, db_path=legacy_db)
+    u2 = db.get_user_by_id(2, db_path=legacy_db)
+    assert u1["token_version"] == 1
+    assert u2["token_version"] == 1
+
+    # Verify increment works
+    new_ver = db.increment_token_version(2, db_path=legacy_db)
+    assert new_ver == 2
+    assert db.get_user_by_id(2, db_path=legacy_db)["token_version"] == 2
+    assert db.get_user_by_id(1, db_path=legacy_db)["token_version"] == 1
+
+
+def test_username_hardening_policy():
+    """Usernames must be 3-50 chars and strictly limited to ASCII letters, digits, underscores, and hyphens."""
+    # Valid usernames
+    assert auth.validate_username_policy("alice") == "alice"
+    assert auth.validate_username_policy("  bob_123  ") == "bob_123"
+    assert auth.validate_username_policy("user-name_45") == "user-name_45"
+    assert auth.validate_username_policy("A" * 50) == "A" * 50
+
+    # Invalid: whitespace inside
+    with pytest.raises(HTTPException) as exc1:
+        auth.validate_username_policy("user name")
+    assert exc1.value.status_code == 400
+
+    # Invalid: unicode confusable (Cyrillic 'а')
+    with pytest.raises(HTTPException) as exc2:
+        auth.validate_username_policy("аlex")  # 'а' is \u0430
+    assert exc2.value.status_code == 400
+
+    # Invalid: control characters
+    with pytest.raises(HTTPException) as exc3:
+        auth.validate_username_policy("user\x00name")
+    assert exc3.value.status_code == 400
+
+    # Invalid: symbols outside allowed set
+    with pytest.raises(HTTPException) as exc4:
+        auth.validate_username_policy("user@name")
+    assert exc4.value.status_code == 400
+
+    # Invalid: too short (< 3 chars)
+    with pytest.raises(HTTPException) as exc5:
+        auth.validate_username_policy("ab")
+    assert exc5.value.status_code == 400
+
+    # Invalid: too long (> 50 chars)
+    with pytest.raises(HTTPException) as exc6:
+        auth.validate_username_policy("a" * 51)
+    assert exc6.value.status_code == 400
+
+
+def test_legacy_owner_bootstrap_atomic_and_cli_hardening(tmp_path):
+    """Legacy owner bootstrap must be atomic and CLI must refuse --password argument."""
+    from cli.bootstrap_owner import bootstrap_legacy_owner, main as bootstrap_main
+
+    test_db = tmp_path / "bootstrap_atomic.db"
+    db.init_db(test_db)
+
+    # 1. Claim legacy owner successfully
+    code1 = bootstrap_legacy_owner(
+        username="claimed_legacy_admin",
+        password="ValidPassword123!",
+        email="claimed@dayplan.local",
+        db_path=test_db,
+        interactive=False,
+    )
+    assert code1 == 0
+    claimed = db.get_user_by_id(1, db_path=test_db)
+    assert claimed["username"] == "claimed_legacy_admin"
+    assert claimed["hashed_password"] is not None
+
+    # 2. Repeated claim attempt fails atomically
+    code2 = bootstrap_legacy_owner(
+        username="hacker_attempt",
+        password="ValidPassword123!",
+        db_path=test_db,
+        interactive=False,
+    )
+    assert code2 == 1
+    # User 1 remains unchanged
+    assert db.get_user_by_id(1, db_path=test_db)["username"] == "claimed_legacy_admin"
+
+    # 3. CLI must not accept --password flag (sys.argv test)
+    import sys
+    orig_argv = sys.argv
+    try:
+        sys.argv = ["bootstrap_owner.py", "--username", "admin", "--password", "SecretPassword123!"]
+        with pytest.raises(SystemExit):
+            bootstrap_main()
+    finally:
+        sys.argv = orig_argv

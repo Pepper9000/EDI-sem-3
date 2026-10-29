@@ -160,6 +160,13 @@ const api = {
     method: 'POST',
     body: JSON.stringify(credentials),
   }),
+  logout: async () => {
+    try {
+      return await request('/auth/logout', { method: 'POST' })
+    } finally {
+      clearToken()
+    }
+  },
   register: (userData) => request('/auth/register', {
     method: 'POST',
     body: JSON.stringify(userData),

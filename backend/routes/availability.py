@@ -1,10 +1,12 @@
 from datetime import date, datetime, timedelta
+import logging
 from fastapi import APIRouter, Depends, HTTPException
 
 from models.schemas import Availability, TimeBlock, WeeklyAvailabilityRequest
 from services import db
 from services.state import UserState, get_user_state
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 WEEKDAY_NAME_TO_INT = {
@@ -51,7 +53,11 @@ def add_time_block(block: TimeBlock, user_state: UserState = Depends(get_user_st
     try:
         db.add_time_block(block, user_id=user_state.user_id, db_path=user_state.db_path)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
+        logger.error("Database error adding time block: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail="Database error: An internal database error occurred.",
+        ) from exc
     user_state.time_blocks.append(block)
     return {"message": "Time block added successfully", "block": block}
 
@@ -66,7 +72,11 @@ def clear_time_blocks(user_state: UserState = Depends(get_user_state)):
     try:
         db.clear_time_blocks(user_id=user_state.user_id, db_path=user_state.db_path)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
+        logger.error("Database error clearing time blocks: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail="Database error: An internal database error occurred.",
+        ) from exc
     user_state.time_blocks.clear()
     user_state.recurring_busy_rules.clear()
     user_state.recurring_busy_exceptions.clear()
@@ -87,7 +97,11 @@ def delete_time_block(
             try:
                 db.add_recurring_busy_exception(rule["id"], date, user_id=user_state.user_id, db_path=user_state.db_path)
             except Exception as exc:
-                raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
+                logger.error("Database error adding recurring busy exception: %s", exc)
+                raise HTTPException(
+                    status_code=500,
+                    detail="Database error: An internal database error occurred.",
+                ) from exc
             user_state.recurring_busy_exceptions.add((rule["id"], date))
             return {
                 "message": f"Busy block occurrence removed for {date}",
@@ -110,7 +124,11 @@ def delete_time_block(
                         try:
                             db.add_recurring_busy_exception(rule["id"], date, user_id=user_state.user_id, db_path=user_state.db_path)
                         except Exception as exc:
-                            raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
+                            logger.error("Database error adding recurring busy exception: %s", exc)
+                            raise HTTPException(
+                                status_code=500,
+                                detail="Database error: An internal database error occurred.",
+                            ) from exc
                         user_state.recurring_busy_exceptions.add((rule["id"], date))
                         return {
                             "message": f"Busy block occurrence removed for {date}",
@@ -124,7 +142,11 @@ def delete_time_block(
     try:
         db.delete_time_block(date, start_time, end_time, user_id=user_state.user_id, db_path=user_state.db_path)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
+        logger.error("Database error deleting time block: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail="Database error: An internal database error occurred.",
+        ) from exc
 
     user_state.time_blocks = [
         b
@@ -155,7 +177,11 @@ def add_weekly_time_blocks(request: WeeklyAvailabilityRequest, user_state: UserS
             sorted_weekdays, request.start_time, request.end_time, "busy", user_id=user_state.user_id, db_path=user_state.db_path
         )
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
+        logger.error("Database error adding recurring busy rule: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail="Database error: An internal database error occurred.",
+        ) from exc
 
     rule_dict = {
         "id": rule_id,
@@ -193,7 +219,11 @@ def delete_recurring_time_block(rule_id: int, user_state: UserState = Depends(ge
     try:
         db.delete_recurring_busy_rule(rule_id, user_id=user_state.user_id, db_path=user_state.db_path)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
+        logger.error("Database error deleting recurring busy rule: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail="Database error: An internal database error occurred.",
+        ) from exc
 
     user_state.recurring_busy_rules = [
         r for r in user_state.recurring_busy_rules if r["id"] != rule_id
@@ -232,7 +262,11 @@ def add_availability(window: Availability, user_state: UserState = Depends(get_u
     try:
         added = db.add_availability(window, user_id=user_state.user_id, db_path=user_state.db_path)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
+        logger.error("Database error adding availability: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail="Database error: An internal database error occurred.",
+        ) from exc
     if not added:
         return {"message": "Availability window already exists", "window": window}
     user_state.availability_windows.append(window)
@@ -249,7 +283,11 @@ def clear_availability(user_state: UserState = Depends(get_user_state)):
     try:
         db.clear_availability(user_id=user_state.user_id, db_path=user_state.db_path)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
+        logger.error("Database error clearing availability: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail="Database error: An internal database error occurred.",
+        ) from exc
     user_state.availability_windows.clear()
     return {"message": "All availability windows cleared"}
 
@@ -270,7 +308,11 @@ def delete_availability_window(date: str, start_time: str, end_time: str, user_s
             date, start_time, end_time, user_id=user_state.user_id, db_path=user_state.db_path
         )
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
+        logger.error("Database error deleting availability window: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail="Database error: An internal database error occurred.",
+        ) from exc
 
     user_state.availability_windows = [
         window
@@ -401,7 +443,11 @@ def add_weekly_availability(request: WeeklyAvailabilityRequest, user_state: User
         try:
             db.add_availability_batch(to_create_objs, user_id=user_state.user_id, db_path=user_state.db_path)
         except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
+            logger.error("Database error adding availability batch: %s", exc)
+            raise HTTPException(
+                status_code=500,
+                detail="Database error: An internal database error occurred.",
+            ) from exc
 
         user_state.availability_windows.extend(to_create_objs)
 

@@ -452,6 +452,15 @@ def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    token_version = payload.get("token_version", 1)
+    user_token_version = user.get("token_version", 1)
+    if token_version != user_token_version:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token has been revoked",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
     return user
 
 

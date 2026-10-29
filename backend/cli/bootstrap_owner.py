@@ -1,6 +1,7 @@
 import argparse
 import getpass
 from pathlib import Path
+import sqlite3
 import sys
 
 from fastapi import HTTPException
@@ -39,11 +40,19 @@ def bootstrap_legacy_owner(
         print(f"Error: {e.detail}", file=sys.stderr)
         return 1
 
+    clean_email = email.strip() if email else None
+
     # Check for collisions with other users
     existing = db.get_user_by_username(clean_username, db_path=target_db)
     if existing and existing["id"] != db.LEGACY_OWNER_ID:
         print("Error: Username is already taken by another account.", file=sys.stderr)
         return 1
+
+    if clean_email:
+        existing_email = db.get_user_by_email(clean_email, db_path=target_db)
+        if existing_email and existing_email["id"] != db.LEGACY_OWNER_ID:
+            print("Error: Email is already taken by another account.", file=sys.stderr)
+            return 1
 
     # Prompt for password if not given
     if not password:
@@ -64,19 +73,24 @@ def bootstrap_legacy_owner(
         return 1
 
     hashed = auth.hash_password(password)
-    success = db.update_user_credentials(
-        user_id=db.LEGACY_OWNER_ID,
-        username=clean_username,
-        hashed_password=hashed,
-        email=email,
-        db_path=target_db,
-    )
+
+    # Atomic conditional update succeeds only if hashed_password IS NULL
+    try:
+        success = db.claim_legacy_owner(
+            username=clean_username,
+            hashed_password=hashed,
+            email=clean_email,
+            db_path=target_db,
+        )
+    except sqlite3.IntegrityError:
+        print("Error: Username or email is already taken by another account.", file=sys.stderr)
+        return 1
 
     if success:
         print(f"Success: Legacy owner account claimed successfully with username '{clean_username}'.")
         return 0
     else:
-        print("Error: Failed to update legacy owner credentials.", file=sys.stderr)
+        print("Error: Legacy owner account has already been claimed or does not exist.", file=sys.stderr)
         return 1
 
 
@@ -85,7 +99,6 @@ def main() -> None:
         description="One-time secure bootstrap tool for DayPlan legacy owner account (id=1)."
     )
     parser.add_argument("--username", "-u", type=str, help="Username to claim for legacy owner account")
-    parser.add_argument("--password", "-p", type=str, help="Password (at least 12 characters)")
     parser.add_argument("--email", "-e", type=str, default=None, help="Optional email address")
     parser.add_argument("--db-path", type=str, default=None, help="Path to SQLite database file")
     parser.add_argument("--non-interactive", action="store_true", help="Fail instead of prompting if credentials missing")
@@ -93,7 +106,6 @@ def main() -> None:
     args = parser.parse_args()
     code = bootstrap_legacy_owner(
         username=args.username,
-        password=args.password,
         email=args.email,
         db_path=args.db_path,
         interactive=not args.non_interactive,

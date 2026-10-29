@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException
 
 from models.schemas import RescheduleTaskRequest, Task, TaskCompletionRequest, UpdateTaskRequest
@@ -5,6 +7,7 @@ from services import db
 from services.scheduler import validate_task_reschedule, validate_task_update_placement
 from services.state import UserState, get_user_state
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -14,7 +17,11 @@ def add_task(task: Task, user_state: UserState = Depends(get_user_state)):
     try:
         db.add_task(task, user_id=user_state.user_id, db_path=user_state.db_path)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
+        logger.error("Database error adding task: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail="Database error: An internal database error occurred.",
+        ) from exc
     user_state.tasks.append(task)
     return {"message": "Task added successfully", "task": task}
 
@@ -53,7 +60,11 @@ def update_task(task_id: int, request: UpdateTaskRequest, user_state: UserState 
     try:
         db.update_task(updated_task, user_id=user_state.user_id, db_path=user_state.db_path)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
+        logger.error("Database error updating task: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail="Database error: An internal database error occurred.",
+        ) from exc
 
     existing_task.name = request.name
     existing_task.difficulty = request.difficulty
@@ -87,7 +98,11 @@ def set_task_completion(task_id: int, request: TaskCompletionRequest, user_state
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
+        logger.error("Database error setting task completion: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail="Database error: An internal database error occurred.",
+        ) from exc
 
     existing_task.completed = new_completed
     if new_completed and task_id in user_state.manual_placements:
@@ -105,7 +120,11 @@ def clear_tasks(user_state: UserState = Depends(get_user_state)):
     try:
         db.clear_tasks(user_id=user_state.user_id, db_path=user_state.db_path)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
+        logger.error("Database error clearing tasks: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail="Database error: An internal database error occurred.",
+        ) from exc
     user_state.tasks.clear()
     user_state.manual_placements.clear()
     user_state.next_task_id = 1
@@ -123,7 +142,11 @@ def delete_task(task_id: int, user_state: UserState = Depends(get_user_state)):
             except HTTPException:
                 raise
             except Exception as exc:
-                raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
+                logger.error("Database error deleting task: %s", exc)
+                raise HTTPException(
+                    status_code=500,
+                    detail="Database error: An internal database error occurred.",
+                ) from exc
             del user_state.tasks[index]
             user_state.manual_placements.pop(task_id, None)
             return {"message": f"Task {task_id} deleted successfully"}
@@ -143,7 +166,11 @@ def reschedule_task(task_id: int, request: RescheduleTaskRequest, user_state: Us
             task_id, request.date, request.start_time, user_id=user_state.user_id, db_path=user_state.db_path
         )
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
+        logger.error("Database error saving manual placement: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail="Database error: An internal database error occurred.",
+        ) from exc
 
     user_state.manual_placements[task_id] = {
         "date": request.date,
