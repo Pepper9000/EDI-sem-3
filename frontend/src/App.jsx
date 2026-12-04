@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useEffectEvent, useState } from 'react'
-import { api, clearToken, getToken, setOnAuthError, setToken } from './services/api.js'
+import { api, clearToken, getToken, setOnAuthError, setRefreshToken, setToken } from './services/api.js'
 import { computeProductivityInsights } from './services/insights.js'
 import { Sidebar } from './components/Sidebar'
 import { Header } from './components/Header'
@@ -344,6 +344,9 @@ function App() {
       }
       clearSensitiveState()
       setToken(result.access_token)
+      if (result.refresh_token) {
+        setRefreshToken(result.refresh_token)
+      }
       setCurrentUser(result.user)
       setAuthForm({ username: '', password: '', email: '' })
       setStatusMessage(authMode === 'login' ? `Welcome back, ${result.user.username}!` : `Account created. Welcome, ${result.user.username}!`)

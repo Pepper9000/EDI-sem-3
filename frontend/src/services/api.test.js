@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import { test } from 'node:test'
 import { api, clearToken, getToken, getRefreshToken, setRefreshToken, clearRefreshToken, setOnAuthError, setToken } from './api.js'
 import { computeProductivityInsights, calculateReadiness } from './insights.js'
@@ -2521,5 +2522,104 @@ test('energy level selection and biologicalState mapping for every level 1 to 5'
     const biologicalState = { current_energy: level, manual_energy: level }
     const currentEnergy = biologicalState?.current_energy ?? biologicalState?.manual_energy ?? 3
     assert.equal(currentEnergy, level)
+  }
+})
+
+test('login and register preserve both access and refresh tokens across session reset, refresh expired access tokens, and logout clears both', async () => {
+  const store = new Map()
+  const originalSessionStorage = globalThis.sessionStorage
+  const originalFetch = globalThis.fetch
+  globalThis.sessionStorage = {
+    getItem: (key) => store.get(key) || null,
+    setItem: (key, val) => store.set(key, String(val)),
+    removeItem: (key) => store.delete(key),
+  }
+
+  // Verify App.jsx restores refresh_token after clearSensitiveState() in handleAuthSubmit
+  const appSource = fs.readFileSync(new URL('../App.jsx', import.meta.url), 'utf8')
+  assert.match(
+    appSource,
+    /clearSensitiveState\(\)\s+setToken\(result\.access_token\)\s+if\s*\(result\.refresh_token\)\s*\{\s*setRefreshToken\(result\.refresh_token\)\s*\}/,
+  )
+
+  let tasksAttempts = 0
+  globalThis.fetch = async (url) => {
+    if (url.endsWith('/auth/register')) {
+      return jsonResponse({
+        access_token: 'reg-access-1',
+        refresh_token: 'reg-refresh-1',
+        token_type: 'bearer',
+        user: { id: 1, username: 'alice' },
+      })
+    }
+    if (url.endsWith('/auth/login')) {
+      return jsonResponse({
+        access_token: 'login-access-1',
+        refresh_token: 'login-refresh-1',
+        token_type: 'bearer',
+        user: { id: 1, username: 'alice' },
+      })
+    }
+    if (url.endsWith('/tasks')) {
+      tasksAttempts += 1
+      if (tasksAttempts === 1) {
+        return {
+          ok: false,
+          status: 401,
+          headers: { get: () => 'application/json' },
+          json: async () => ({ detail: 'Token has expired' }),
+        }
+      }
+      return jsonResponse([{ id: 1, name: 'Verified Task' }])
+    }
+    if (url.endsWith('/auth/refresh')) {
+      return jsonResponse({
+        access_token: 'refreshed-access-2',
+        refresh_token: 'refreshed-refresh-2',
+        token_type: 'bearer',
+        user: { id: 1, username: 'alice' },
+      })
+    }
+    if (url.endsWith('/auth/logout')) {
+      return jsonResponse({ message: 'Successfully logged out.' })
+    }
+    throw new Error(`Unexpected URL: ${url}`)
+  }
+
+  try {
+    // 1. Register stores both tokens
+    const regResult = await api.register({ username: 'alice', password: 'StrongPassword123!' })
+    assert.equal(getToken(), 'reg-access-1')
+    assert.equal(getRefreshToken(), 'reg-refresh-1')
+
+    // Simulate App.jsx clearSensitiveState() + token restoration
+    clearToken()
+    setToken(regResult.access_token)
+    if (regResult.refresh_token) setRefreshToken(regResult.refresh_token)
+    assert.equal(getToken(), 'reg-access-1')
+    assert.equal(getRefreshToken(), 'reg-refresh-1')
+
+    // 2. Login stores both tokens and survives clearSensitiveState() + restoration
+    const loginResult = await api.login({ username: 'alice', password: 'StrongPassword123!' })
+    clearToken()
+    setToken(loginResult.access_token)
+    if (loginResult.refresh_token) setRefreshToken(loginResult.refresh_token)
+    assert.equal(getToken(), 'login-access-1')
+    assert.equal(getRefreshToken(), 'login-refresh-1')
+
+    // 3. Expired access token triggers /auth/refresh and retries protected request
+    const tasks = await api.getTasks()
+    assert.equal(tasks.length, 1)
+    assert.equal(getToken(), 'refreshed-access-2')
+    assert.equal(getRefreshToken(), 'refreshed-refresh-2')
+
+    // 4. Logout clears both tokens
+    await api.logout()
+    assert.equal(getToken(), null)
+    assert.equal(getRefreshToken(), null)
+  } finally {
+    globalThis.fetch = originalFetch
+    globalThis.sessionStorage = originalSessionStorage
+    clearToken()
   }
 })
