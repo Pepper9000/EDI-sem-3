@@ -46,7 +46,7 @@ export function FeedbackPage({
                   <option value="">Choose a task from your queue</option>
                   {tasks.map((task) => (
                     <option key={task.id} value={task.id}>
-                      {task.name} ({task.duration}m) {task.completed ? '<span className="completed-tag"><CheckIcon size={12} /> Completed</span>' : ''}
+                      {task.name} ({task.duration}m){task.completed ? ' (Completed)' : ''}
                     </option>
                   ))}
                 </select>
@@ -150,9 +150,9 @@ export function FeedbackPage({
                       <div className="entry-chips">
                         {ratingVal && <span className="entry-chip rating-chip">{ratingVal}</span>}
                         {durText && <span className="entry-chip dur-chip">{durText}</span>}
-                        {entry.on_time && (
+                        {entry.on_time !== null && entry.on_time !== undefined && (
                           <span className="entry-chip ont-chip">
-                            {entry.on_time === 'yes' ? 'On Time' : 'Delayed'}
+                            {entry.on_time ? 'On Time' : 'Delayed'}
                           </span>
                         )}
                         {entry.energy_impact && (

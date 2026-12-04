@@ -848,13 +848,18 @@ function App() {
   }
 
   // Explicit Reschedule Action Handler
-  const handleExplicitReschedule = async (event) => {
-    event.preventDefault()
-    if (!selectedTaskDetails?.task_id) return
+  const handleExplicitReschedule = async (event, explicitParams = null) => {
+    if (event && typeof event.preventDefault === 'function') {
+      event.preventDefault()
+    }
+    const taskId = explicitParams?.taskId ?? selectedTaskDetails?.task_id
+    const targetDate = explicitParams?.date ?? rescheduleForm.date
+    const targetStartTime = explicitParams?.start_time ?? rescheduleForm.start_time
+    if (!taskId) return
     await runAction('reschedule', async () => {
-      const result = await api.rescheduleTask(selectedTaskDetails.task_id, {
-        date: rescheduleForm.date,
-        start_time: rescheduleForm.start_time,
+      const result = await api.rescheduleTask(taskId, {
+        date: targetDate,
+        start_time: targetStartTime,
       })
       setStatusMessage(result.message)
       setSelectedTaskDetails(null)

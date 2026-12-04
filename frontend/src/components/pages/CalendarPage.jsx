@@ -228,13 +228,14 @@ export function CalendarPage({
       return
     }
 
-    // Set form and call reschedule
+    // Set form and pass explicit parameters so reschedule never reads stale React state
     setRescheduleForm({ date: targetDate, start_time: targetTime })
-    if (selectedTaskDetails) {
-      setSelectedTaskDetails((prev) => (prev ? { ...prev, task_id: taskId } : prev))
-    }
     handleCloseMoveModal()
-    await handleExplicitReschedule(e)
+    await handleExplicitReschedule(e, {
+      taskId,
+      date: targetDate,
+      start_time: targetTime,
+    })
   }
 
   // Compute displayed horizon taking viewOffset into account
@@ -429,7 +430,7 @@ export function CalendarPage({
                             key={`cal-busy-${b.date}-${b.start_time}-${b.end_time}-${idx}`}
                             className="calendar-busy-block"
                             style={{ top: `${Math.max(0, top)}px`, height: `${Math.max(0, height)}px` }}
-                            title={`Busy Commitment: ${b.start_time}–${b.end_time}${b.rule_id ? ' (Recurring Rule)' : ''}`}
+                            title={`Busy Commitment: ${b.start_time}–${b.end_time}${b.recurring_rule_id ? ' (Recurring Rule)' : ''}`}
                           >
                             <span className="busy-label"><BanIcon size={12} /> Busy {b.start_time}–{b.end_time}</span>
                           </div>

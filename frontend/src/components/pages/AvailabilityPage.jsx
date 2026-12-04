@@ -432,7 +432,7 @@ export function AvailabilityPage({
             ) : (
               <div className="windows-card-list">
                 {availability.map((w) => (
-                  <div key={w.id} className="window-pill-card">
+                  <div key={`${w.date}-${w.start_time}-${w.end_time}`} className="window-pill-card">
                     <div className="window-info">
                       <span className="avail-dot"><span className="status-indicator-dot online" /></span>
                       <strong>{w.date}</strong>
@@ -441,7 +441,7 @@ export function AvailabilityPage({
                     <button
                       type="button"
                       className="button button-danger-quiet button-xs"
-                      onClick={() => handleAvailabilityDelete(w.id)}
+                      onClick={() => handleAvailabilityDelete(w)}
                       disabled={Boolean(busy)}
                       title="Remove availability window"
                     >
@@ -517,8 +517,8 @@ export function AvailabilityPage({
                           <strong>{b.date}</strong>
                           <span className="time-range">{b.start_time} – {b.end_time}</span>
                         </div>
-                        {b.rule_id ? (
-                          <span className="rule-badge" title="Recurring weekly series">Recurring Rule #{b.rule_id}</span>
+                        {b.recurring_rule_id ? (
+                          <span className="rule-badge" title="Recurring weekly series">Recurring Rule #{b.recurring_rule_id}</span>
                         ) : (
                           <span className="single-event-badge">One-off Event</span>
                         )}
@@ -534,11 +534,11 @@ export function AvailabilityPage({
                       >
                         This Day
                       </button>
-                      {b.rule_id && (
+                      {b.recurring_rule_id && (
                         <button
                           type="button"
                           className="button button-danger-quiet button-xs"
-                          onClick={() => handleRecurringBusyRuleDelete(b.rule_id)}
+                          onClick={() => handleRecurringBusyRuleDelete(b.recurring_rule_id)}
                           disabled={Boolean(busy)}
                           title="Delete entire recurring series rule"
                         >
