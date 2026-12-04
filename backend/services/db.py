@@ -759,10 +759,7 @@ def load_all(db_path: Path | str | None = None, user_id: int = LEGACY_OWNER_ID) 
                 )
             )
 
-        cursor = conn.execute("SELECT MAX(id) FROM tasks")
-        max_row = cursor.fetchone()
-        max_id = max_row[0] if max_row and max_row[0] is not None else 0
-        next_task_id = max_id + 1
+        next_task_id = (max((t.id or 0) for t in tasks) + 1) if tasks else 1
 
         # Load readiness_checkins for user
         cursor = conn.execute(
@@ -824,9 +821,11 @@ def add_task(task: Task, user_id: int = LEGACY_OWNER_ID, db_path: Path | str | N
                         task.notes,
                     ),
                 )
+                if cursor.rowcount != 1 or not cursor.lastrowid:
+                    raise RuntimeError("Database insert failed to persist task and generate an ID.")
                 task.id = cursor.lastrowid
             else:
-                conn.execute(
+                cursor = conn.execute(
                     """
                     INSERT INTO tasks (id, user_id, name, difficulty, duration, importance, deadline, completed, completed_at, notes)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -854,6 +853,8 @@ def add_task(task: Task, user_id: int = LEGACY_OWNER_ID, db_path: Path | str | N
                         task.notes,
                     ),
                 )
+                if cursor.rowcount == 0:
+                    raise sqlite3.IntegrityError(f"Task ID {task.id} conflicts with another user's task.")
     finally:
         conn.close()
 

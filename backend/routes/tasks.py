@@ -14,7 +14,7 @@ router = APIRouter()
 
 @router.post("/tasks")
 def add_task(task: Task, user_state: UserState = Depends(get_user_state)):
-    user_state.assign_task_id(task)
+    task.id = None
     try:
         db.add_task(task, user_id=user_state.user_id, db_path=user_state.db_path)
     except Exception as exc:
@@ -146,7 +146,6 @@ def clear_tasks(user_state: UserState = Depends(get_user_state)):
         ) from exc
     user_state.tasks.clear()
     user_state.manual_placements.clear()
-    user_state.next_task_id = 1
     return {"message": "All tasks cleared"}
 
 

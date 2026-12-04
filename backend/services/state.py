@@ -65,12 +65,9 @@ class UserState:
             self.current_energy = checkin.energy
 
     def assign_task_id(self, task: Task) -> None:
-        if task.id is None:
-            task.id = self.next_task_id
-            self.next_task_id += 1
-        else:
-            if task.id >= self.next_task_id:
-                self.next_task_id = task.id + 1
+        """Retained for compatibility; new tasks receive atomic IDs in db.add_task."""
+        if task.id is not None and task.id >= self.next_task_id:
+            self.next_task_id = task.id + 1
 
     @staticmethod
     def time_to_minutes(value: str) -> int:
