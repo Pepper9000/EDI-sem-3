@@ -26,8 +26,12 @@ export function TodayPage({
   const scheduledMins = totalScheduledMinutes % 60
   const durationText = scheduledHours > 0 ? `${scheduledHours}h ${scheduledMins}m` : `${scheduledMins}m`
 
-  const readinessScore = readinessData?.readiness_score ?? null
-  const readinessLabel = readinessData?.label || (readinessScore !== null ? 'Logged' : 'Not recorded yet')
+  const readinessObj = readinessData?.readiness || null
+  const readinessScore = readinessObj?.score ?? null
+  const readinessLevel = readinessObj?.level
+  const readinessLabel = readinessLevel && readinessLevel !== 'unknown'
+    ? `${readinessLevel.charAt(0).toUpperCase()}${readinessLevel.slice(1)}${readinessData?.has_checkin ? '' : ' (energy only)'}`
+    : (readinessScore !== null ? 'Logged' : 'Not recorded yet')
 
   return (
     <div className="page-container today-page">
@@ -202,14 +206,14 @@ export function TodayPage({
                                 onChange={(e) => onToggleTaskCompletion(item.task_id, e.target.checked)}
                               />
                               <span className={`timeline-title ${isCompleted ? 'strike' : ''}`}>
-                                {item.title}
+                                {item.task}
                               </span>
                             </label>
                             <span className="timeline-duration-badge">{item.duration} min</span>
                           </div>
-                          {item.split_session && (
+                          {(item.session_count > 1 || item.split_session) && (
                             <span className="split-badge">
-                              Split session {item.session_index} of {item.total_sessions}
+                              Split session {item.session_index || 1} of {item.session_count || item.total_sessions}
                             </span>
                           )}
                           {item.explanation && (
@@ -274,7 +278,7 @@ export function TodayPage({
                   </div>
                 </div>
                 <p className="readiness-summary-text">
-                  {readinessData?.breakdown?.explanation || 'Readiness score computed from your reported sleep and morning energy ratings.'}
+                  {readinessObj?.summary || 'Readiness score computed from your reported sleep and morning energy ratings.'}
                 </p>
                 <button
                   type="button"

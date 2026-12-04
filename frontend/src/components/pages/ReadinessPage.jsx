@@ -15,8 +15,10 @@ export function ReadinessPage({
 }) {
   // currentHour received via prop
   const currentEnergy = biologicalState?.current_energy ?? biologicalState?.manual_energy ?? 3
-  const readinessScore = readinessData?.readiness_score ?? null
-  const breakdown = readinessData?.breakdown || {}
+  const readiness = readinessData?.readiness || null
+  const readinessScore = readiness?.score ?? null
+  const readinessLevel = readiness?.level
+  const components = readiness?.components || {}
 
   // Calculate sleep duration helper from ISO strings
   const getSleepDurationDisplay = () => {
@@ -176,10 +178,12 @@ export function ReadinessPage({
               </div>
               <div className="score-hero-details">
                 <strong className="score-hero-status">
-                  {readinessScore !== null ? (readinessScore >= 70 ? 'High Capacity' : readinessScore >= 45 ? 'Moderate Capacity' : 'Rest Advised') : 'Awaiting Check-in'}
+                  {readinessScore !== null
+                    ? (readinessLevel === 'high' ? 'High Capacity' : readinessLevel === 'moderate' ? 'Moderate Capacity' : 'Rest Advised')
+                    : 'Awaiting Check-in'}
                 </strong>
                 <p className="score-hero-desc">
-                  {breakdown.explanation || 'Composite readiness based on your sleep interval, sleep quality rating, and morning energy.'}
+                  {readiness?.summary || 'Composite readiness based on your sleep interval, sleep quality rating, and morning energy.'}
                 </p>
               </div>
             </div>
@@ -187,19 +191,31 @@ export function ReadinessPage({
             {/* Breakdown Components */}
             <div className="breakdown-components-grid">
               <div className="breakdown-item">
-                <span className="breakdown-label">Sleep Factor</span>
-                <strong>{breakdown.sleep_score ?? (readinessForm.sleep_quality * 20)}%</strong>
-                <span className="breakdown-sub">Duration & quality rating</span>
+                <span className="breakdown-label">Sleep Duration</span>
+                <strong>{components.sleep_hours ? `${components.sleep_hours.score}%` : '—'}</strong>
+                <span className="breakdown-sub">
+                  {components.sleep_hours
+                    ? `${components.sleep_hours.value}h (weight ${Math.round((components.sleep_hours.weight || 0) * 100)}%)`
+                    : 'Not recorded'}
+                </span>
+              </div>
+              <div className="breakdown-item">
+                <span className="breakdown-label">Sleep Quality</span>
+                <strong>{components.sleep_quality ? `${components.sleep_quality.score}%` : '—'}</strong>
+                <span className="breakdown-sub">
+                  {components.sleep_quality
+                    ? `${components.sleep_quality.value}/5 (weight ${Math.round((components.sleep_quality.weight || 0) * 100)}%)`
+                    : 'Not recorded'}
+                </span>
               </div>
               <div className="breakdown-item">
                 <span className="breakdown-label">Subjective Energy</span>
-                <strong>{breakdown.morning_energy_score ?? (currentEnergy * 20)}%</strong>
-                <span className="breakdown-sub">Manual rating: {currentEnergy}/5</span>
-              </div>
-              <div className="breakdown-item">
-                <span className="breakdown-label">Circadian Alignment</span>
-                <strong>+{breakdown.circadian_bonus ?? 5}%</strong>
-                <span className="breakdown-sub">Time of day bonus</span>
+                <strong>{components.energy ? `${components.energy.score}%` : '—'}</strong>
+                <span className="breakdown-sub">
+                  {components.energy
+                    ? `Rating: ${components.energy.value}/5 (weight ${Math.round((components.energy.weight || 0) * 100)}%)`
+                    : `Manual rating: ${currentEnergy}/5`}
+                </span>
               </div>
             </div>
           </section>

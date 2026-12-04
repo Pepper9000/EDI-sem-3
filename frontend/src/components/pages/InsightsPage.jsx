@@ -9,7 +9,7 @@ export function InsightsPage({
   tasks = [],
   readinessData = {},
 }) {
-  const horizonDays = scheduleData?.horizon_days || []
+  const horizonDays = scheduleData?.days || []
   const durationMetrics = insights?.duration_metrics || {}
   const compatibility = insights?.compatibility_comparison || {}
   const readinessSummary = insights?.readiness_summary || {}
@@ -21,7 +21,7 @@ export function InsightsPage({
   ).length
 
   const totalActiveTasks = tasks.filter((t) => !t.completed).length
-  const latestReadinessScore = readinessData?.readiness_score ?? null
+  const latestReadinessScore = readinessData?.readiness?.score ?? null
 
   return (
     <div className="page-container insights-page">
