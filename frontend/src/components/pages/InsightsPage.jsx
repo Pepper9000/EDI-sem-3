@@ -1,4 +1,5 @@
 import React from 'react'
+import { StarIcon } from '../Icons'
 import { formatMinutes } from '../../utils/helpers'
 
 export function InsightsPage({
@@ -114,7 +115,7 @@ export function InsightsPage({
           <span className="kpi-label">AVG USER RATING</span>
           <strong>
             {insights.average_rating != null ? (
-              `★ ${insights.average_rating}/5`
+              <><StarIcon size={13} filled={true} /> {insights.average_rating}/5</>
             ) : (
               <small style={{ fontSize: '15px', color: 'var(--muted)' }}>No data</small>
             )}

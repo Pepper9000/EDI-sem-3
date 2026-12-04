@@ -15,6 +15,8 @@ class Task(BaseModel):
     importance: int = Field(ge=1, le=5)
     deadline: dt_date | None = None
     completed: bool = False
+    completed_at: str | None = None
+    notes: str | None = Field(default=None, max_length=500)
 
 
 class UpdateTaskRequest(BaseModel):
@@ -25,6 +27,7 @@ class UpdateTaskRequest(BaseModel):
     importance: int = Field(ge=1, le=5)
     deadline: dt_date | None = None
     completed: bool | None = None
+    notes: str | None = Field(default=None, max_length=500)
 
 
 class TaskCompletionRequest(BaseModel):

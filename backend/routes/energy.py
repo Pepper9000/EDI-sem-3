@@ -1,3 +1,4 @@
+from datetime import date as dt_date
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -23,6 +24,16 @@ def set_energy(energy: Energy, user_state: UserState = Depends(get_user_state)):
             detail="Database error: An internal database error occurred.",
         ) from exc
     user_state.current_energy = energy.level
+
+    today = dt_date.today()
+    today_checkin = user_state.daily_checkins.get(today)
+    if today_checkin:
+        today_checkin.energy = energy.level
+        try:
+            db.save_daily_checkin(today_checkin, user_id=user_state.user_id, db_path=user_state.db_path)
+        except Exception as exc:
+            logger.warning("Could not sync today checkin energy: %s", exc)
+
     return {"message": "Energy level updated", "energy": user_state.current_energy}
 
 
@@ -58,6 +69,7 @@ def get_wearable_data(user_state: UserState = Depends(get_user_state)):
 def biological_state(user_state: UserState = Depends(get_user_state)):
     return {
         "manual_energy": user_state.current_energy,
+        "current_energy": user_state.current_energy,
         "circadian_energy": user_state.circadian_energy(),
         "wearable_energy": user_state.wearable_energy(),
         "effective_energy": user_state.get_effective_energy(),

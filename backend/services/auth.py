@@ -14,6 +14,7 @@ from services import db
 password_hash = PasswordHash.recommended()
 ALGORITHM = "HS256"
 DEFAULT_EXPIRE_MINUTES = 30
+DEFAULT_REFRESH_EXPIRE_DAYS = 7
 MIN_PASSWORD_LENGTH = 12
 MAX_PASSWORD_LENGTH = 128
 MIN_USERNAME_LENGTH = 3
@@ -182,6 +183,60 @@ def decode_access_token(token: str, secret: str | None = None) -> dict[str, Any]
             detail="Could not validate credentials",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+
+def create_refresh_token(
+    user_id: int,
+    username: str,
+    token_version: int = 1,
+    expires_delta: timedelta | None = None,
+    secret: str | None = None,
+) -> str:
+    if expires_delta is None:
+        try:
+            days = int(os.getenv("DAYPLAN_JWT_REFRESH_EXPIRE_DAYS", str(DEFAULT_REFRESH_EXPIRE_DAYS)))
+        except ValueError:
+            days = DEFAULT_REFRESH_EXPIRE_DAYS
+        expires_delta = timedelta(days=days)
+
+    now = datetime.now(timezone.utc)
+    expire = now + expires_delta
+    payload = {
+        "sub": str(user_id),
+        "username": username,
+        "token_version": token_version,
+        "type": "refresh",
+        "exp": int(expire.timestamp()),
+        "iat": int(now.timestamp()),
+    }
+    jwt_secret = secret or get_jwt_secret()
+    return jwt.encode(payload, jwt_secret, algorithm=ALGORITHM)
+
+
+def decode_refresh_token(token: str, secret: str | None = None) -> dict[str, Any]:
+    jwt_secret = secret or get_jwt_secret()
+    try:
+        payload = jwt.decode(token, jwt_secret, algorithms=[ALGORITHM])
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token has expired",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    except jwt.PyJWTError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate refresh credentials",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    if payload.get("type") != "refresh":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid token type: refresh token required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return payload
 
 
 def validate_password_policy(password: str) -> None:

@@ -14,7 +14,7 @@ export function ReadinessPage({
   _statusMessage,
 }) {
   // currentHour received via prop
-  const currentEnergy = biologicalState?.current_energy ?? 3
+  const currentEnergy = biologicalState?.current_energy ?? biologicalState?.manual_energy ?? 3
   const readinessScore = readinessData?.readiness_score ?? null
   const breakdown = readinessData?.breakdown || {}
 

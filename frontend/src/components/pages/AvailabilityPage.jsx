@@ -1,6 +1,8 @@
 import React, { useState } from 'react'
+import { CalendarIcon, LockIcon, RepeatIcon, CheckIcon, BanIcon, CloseIcon } from '../Icons'
 
 export function AvailabilityPage({
+  horizonDays = [],
   availability = [],
   availabilityForm,
   setAvailabilityForm,
@@ -186,7 +188,7 @@ export function AvailabilityPage({
 
       {/* Unified Action Header Bar */}
       <section className="unified-time-header">
-        <div>
+        <div className="time-header-titles">
           <span className="eyebrow">TIME MANAGEMENT</span>
           <h2 style={{ margin: '4px 0 2px' }}>Working Hours & Busy Commitments</h2>
           <p className="heading-copy" style={{ margin: 0 }}>
@@ -194,16 +196,26 @@ export function AvailabilityPage({
           </p>
         </div>
 
-        <button
-          type="button"
-          className={`button ${isAddingTime ? 'button-quiet' : 'button-primary'} button-sm`}
-          onClick={() => {
-            setIsAddingTime(!isAddingTime)
-            setValidationError('')
-          }}
-        >
-          {isAddingTime ? '✕ Close Add Time' : '+ Add Time'}
-        </button>
+        <div className="time-header-actions">
+          {horizonDays && horizonDays.length >= 7 && (
+            <div className="horizon-status-pill" title="Active 7-day planning horizon">
+              <span className="horizon-pill-icon"><CalendarIcon size={14} /></span>
+              <span className="horizon-pill-text">
+                Horizon: <strong>{horizonDays[0]?.date} – {horizonDays[6]?.date}</strong>
+              </span>
+            </div>
+          )}
+          <button
+            type="button"
+            className={`button ${isAddingTime ? 'button-quiet' : 'button-primary'} button-sm`}
+            onClick={() => {
+              setIsAddingTime(!isAddingTime)
+              setValidationError('')
+            }}
+          >
+            {isAddingTime ? 'Close Add Time' : '+ Add Time'}
+          </button>
+        </div>
       </section>
 
       {/* Unified Add Time Drawer / Form Card */}
@@ -220,7 +232,7 @@ export function AvailabilityPage({
               onClick={() => setIsAddingTime(false)}
               aria-label="Close form"
             >
-              ✕
+              <CloseIcon size={16} />
             </button>
           </div>
 
@@ -234,7 +246,7 @@ export function AvailabilityPage({
                   className={`type-select-btn ${timeCategory === 'available' ? 'selected available' : ''}`}
                   onClick={() => setTimeCategory('available')}
                 >
-                  <span className="type-icon">🟢</span>
+                  <span className="type-icon"><CheckIcon size={16} /></span>
                   <div className="type-meta">
                     <strong>Available Working Window</strong>
                     <span>Time DayPlan may place scheduled tasks</span>
@@ -245,7 +257,7 @@ export function AvailabilityPage({
                   className={`type-select-btn ${timeCategory === 'busy' ? 'selected busy' : ''}`}
                   onClick={() => setTimeCategory('busy')}
                 >
-                  <span className="type-icon">🔒</span>
+                  <span className="type-icon"><LockIcon size={16} /></span>
                   <div className="type-meta">
                     <strong>Busy Commitment</strong>
                     <span>Meetings or appointments (tasks will not be placed)</span>
@@ -263,14 +275,14 @@ export function AvailabilityPage({
                   className={`toggle-btn ${recurrenceType === 'weekly' ? 'active' : ''}`}
                   onClick={() => setRecurrenceType('weekly')}
                 >
-                  🔄 Weekly Recurring
+                  <><RepeatIcon size={13} /> Weekly Recurring</>
                 </button>
                 <button
                   type="button"
                   className={`toggle-btn ${recurrenceType === 'single' ? 'active' : ''}`}
                   onClick={() => setRecurrenceType('single')}
                 >
-                  📅 Single Date
+                  Single Date
                 </button>
               </div>
             </div>
@@ -376,7 +388,7 @@ export function AvailabilityPage({
         </section>
       )}
 
-      {/* Main Content Layout: Available Windows & Busy Commitments */}
+      {/* Main Content Layout: Available Windows & Busy Commitments Side-by-Side */}
       <div className="availability-grid-columns">
         {/* Left Column: Configured Available Working Hours */}
         <div className="avail-col">
@@ -422,7 +434,7 @@ export function AvailabilityPage({
                 {availability.map((w) => (
                   <div key={w.id} className="window-pill-card">
                     <div className="window-info">
-                      <span className="avail-dot">🟢</span>
+                      <span className="avail-dot"><span className="status-indicator-dot online" /></span>
                       <strong>{w.date}</strong>
                       <span className="time-range">{w.start_time} – {w.end_time}</span>
                     </div>
@@ -439,35 +451,6 @@ export function AvailabilityPage({
                 ))}
               </div>
             )}
-          </section>
-
-          {/* End-of-Day Cutoff Setting Panel */}
-          <section className="panel cutoff-setting-panel">
-            <span className="eyebrow">EVENING PROTECTION</span>
-            <h2>End-of-Day Cutoff</h2>
-            <p className="panel-desc">
-              Tasks will strictly not be scheduled past this time, protecting your evening rest regardless of configured availability.
-            </p>
-
-            <form onSubmit={handleEndOfDaySubmit} className="two-fields" style={{ alignItems: 'end' }}>
-              <label className="field-label" style={{ flex: 1 }}>
-                Cutoff Time
-                <input
-                  type="time"
-                  required
-                  value={endOfDayDraft}
-                  onChange={(e) => setEndOfDayDraft(e.target.value)}
-                  disabled={Boolean(busy)}
-                />
-              </label>
-              <button
-                type="submit"
-                className="button button-secondary"
-                disabled={Boolean(busy) || endOfDayDraft === settings.end_of_day}
-              >
-                {busy === 'end-of-day' ? 'Saving…' : 'Save Cutoff'}
-              </button>
-            </form>
           </section>
         </div>
 
@@ -528,7 +511,7 @@ export function AvailabilityPage({
                 {activeBusyBlocks.map((b, idx) => (
                   <div key={`busy-list-${b.date}-${b.start_time}-${b.end_time}-${idx}`} className="busy-row-card">
                     <div className="busy-info">
-                      <span className="busy-dot">⛔</span>
+                      <span className="busy-dot"><BanIcon size={14} /></span>
                       <div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                           <strong>{b.date}</strong>
@@ -569,6 +552,80 @@ export function AvailabilityPage({
             )}
           </section>
         </div>
+      </div>
+
+      {/* Secondary Balanced Row: Evening Protection & Planning Horizon Scope */}
+      <div className="availability-secondary-grid">
+        {/* End-of-Day Cutoff Setting Panel */}
+        <section className="panel cutoff-setting-panel">
+          <div className="panel-heading">
+            <div>
+              <span className="eyebrow">EVENING PROTECTION</span>
+              <h2>End-of-Day Cutoff</h2>
+            </div>
+            <div className="cutoff-current-badge">
+              Active: <strong>{settings.end_of_day || '22:00'}</strong>
+            </div>
+          </div>
+          <p className="panel-desc">
+            Tasks will strictly not be scheduled past this time, protecting your evening rest regardless of configured availability.
+          </p>
+
+          <form onSubmit={handleEndOfDaySubmit} className="two-fields" style={{ alignItems: 'end' }}>
+            <label className="field-label" style={{ flex: 1 }}>
+              Cutoff Time
+              <input
+                type="time"
+                required
+                value={endOfDayDraft}
+                onChange={(e) => setEndOfDayDraft(e.target.value)}
+                disabled={Boolean(busy)}
+              />
+            </label>
+            <button
+              type="submit"
+              className="button button-secondary"
+              disabled={Boolean(busy) || endOfDayDraft === settings.end_of_day}
+            >
+              {busy === 'end-of-day' ? 'Saving…' : 'Save Cutoff'}
+            </button>
+          </form>
+        </section>
+
+        {/* Planning Horizon Scope Panel */}
+        <section className="panel horizon-scope-panel">
+          <div className="panel-heading">
+            <div>
+              <span className="eyebrow">PLANNING HORIZON</span>
+              <h2>7-Day Scheduling Window</h2>
+            </div>
+            <span className="subtle-pill">Active Window</span>
+          </div>
+          <p className="panel-desc">
+            All working availability, busy blocks, and recurring exceptions apply across your rolling seven-day scheduling horizon.
+          </p>
+          <div className="horizon-scope-card">
+            <div className="horizon-scope-dates">
+              <span className="horizon-calendar-icon"><CalendarIcon size={22} /></span>
+              <div>
+                <strong>
+                  {horizonDays && horizonDays.length >= 7 ? `${horizonDays[0]?.date} — ${horizonDays[6]?.date}` : 'Next 7 Calendar Days'}
+                </strong>
+                <span className="subtext">Exactly 7 calendar dates continuously optimized</span>
+              </div>
+            </div>
+            <div className="horizon-scope-metrics">
+              <div className="scope-metric">
+                <span className="metric-label">OPEN WINDOWS</span>
+                <span className="metric-val">{availability.length}</span>
+              </div>
+              <div className="scope-metric">
+                <span className="metric-label">BUSY BLOCKS</span>
+                <span className="metric-val">{activeBusyBlocks.length}</span>
+              </div>
+            </div>
+          </div>
+        </section>
       </div>
     </div>
   )

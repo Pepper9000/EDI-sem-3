@@ -11,9 +11,10 @@ import { ReadinessPage } from './components/pages/ReadinessPage'
 import { InsightsPage } from './components/pages/InsightsPage'
 import { FeedbackPage } from './components/pages/FeedbackPage'
 import { HelpPage } from './components/pages/HelpPage'
+import { HistoryPage } from './components/pages/HistoryPage'
 
 
-const defaultTaskForm = { name: '', difficulty: 3, duration: 60, importance: 3, deadline: '' }
+const defaultTaskForm = { name: '', difficulty: 3, duration: 60, importance: 3, deadline: '', notes: '' }
 const pageLoadedAt = new Date()
 const pageDate = new Date(pageLoadedAt.getTime() - pageLoadedAt.getTimezoneOffset() * 60_000).toISOString().slice(0, 10)
 const pageLoadedHour = pageLoadedAt.getHours()
@@ -94,7 +95,29 @@ const PIXELS_PER_MINUTE = 1
 const GRID_HEIGHT = (GRID_END_HOUR - GRID_START_HOUR) * 60 * PIXELS_PER_MINUTE
 
 function App() {
-  const [activePage, setActivePage] = useState('today') // 'today' | 'calendar' | 'tasks' | 'availability' | 'readiness' | 'insights' | 'feedback' | 'help'
+  const [activePage, setActivePage] = useState('today')
+  const [taskHistory, setTaskHistory] = useState([])
+  const [historyLoading, setHistoryLoading] = useState(false)
+  const [theme, setTheme] = useState(() => {
+    try {
+      return localStorage.getItem('dayplan_theme') || 'light'
+    } catch {
+      return 'light'
+    }
+  })
+
+  useEffect(() => {
+    try {
+      document.documentElement.setAttribute('data-theme', theme)
+      localStorage.setItem('dayplan_theme', theme)
+    } catch {
+      // ignore
+    }
+  }, [theme])
+
+  const handleToggleTheme = () => {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))
+  } // 'today' | 'calendar' | 'tasks' | 'availability' | 'readiness' | 'insights' | 'feedback' | 'help'
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
   const [tasks, setTasks] = useState([])
   const [availability, setAvailability] = useState([])
@@ -148,17 +171,21 @@ function App() {
   const [statusMessage, setStatusMessage] = useState('Loading seven-day plan…')
 
   const refreshDashboard = async () => {
-    const [taskData, schedule, windows, blocks, energy, bio, feedbackData, settingData, insightsData, readinessRes] = await Promise.all([
+    setHistoryLoading(true)
+    try {
+      const [taskData, schedule, windows, blocks, energy, bio, feedbackData, settingData, insightsData, readinessRes, historyRes] = await Promise.all([
       api.getTasks(), api.getSchedule(), api.getAvailability(), api.getTimeBlocks().catch(() => []), api.getEnergy(),
       api.getBiologicalState(), api.getFeedback(), api.getSettings(),
       api.getProductivityInsights().catch(() => null),
       api.getReadiness().catch(() => null),
+      api.getTaskHistory().catch(() => ({ history: [] })),
     ])
     setTasks(taskData)
+    setTaskHistory(historyRes?.history || [])
     setScheduleData(schedule)
     setAvailability(windows)
     setTimeBlocks(blocks || [])
-    setBiologicalState({ ...bio, manual_energy: energy.energy })
+    setBiologicalState({ ...bio, current_energy: energy.energy, manual_energy: energy.energy })
     setFeedback(feedbackData)
     setSettings(settingData)
     setEndOfDayDraft(settingData.end_of_day)
@@ -174,6 +201,9 @@ function App() {
         sleep_hours: readinessRes.checkin.sleep_hours !== null && readinessRes.checkin.sleep_hours !== undefined ? String(readinessRes.checkin.sleep_hours) : '',
         sleep_quality: readinessRes.checkin.sleep_quality !== null && readinessRes.checkin.sleep_quality !== undefined ? String(readinessRes.checkin.sleep_quality) : '',
       }))
+    }
+    } finally {
+      setHistoryLoading(false)
     }
   }
 
@@ -198,6 +228,7 @@ function App() {
     clearToken()
     setCurrentUser(null)
     setTasks([])
+    setTaskHistory([])
     setAvailability([])
     setTimeBlocks([])
     setFeedback([])
@@ -346,8 +377,22 @@ function App() {
 
   const handleTaskSubmit = async (event) => {
     event.preventDefault()
+    const dur = Number(taskForm.duration)
+    if (!Number.isFinite(dur) || dur <= 0) {
+      setError('Duration must be greater than 0 minutes.')
+      return
+    }
+    if (taskForm.notes && taskForm.notes.length > 500) {
+      setError('Task notes must not exceed 500 characters.')
+      return
+    }
     await runAction('task', async () => {
-      const payload = { ...taskForm, duration: Number(taskForm.duration), deadline: taskForm.deadline || null }
+      const payload = {
+        ...taskForm,
+        duration: Number(taskForm.duration),
+        deadline: taskForm.deadline || null,
+        notes: taskForm.notes ? taskForm.notes.trim() : null,
+      }
       const result = await api.createTask(payload)
       setTaskForm(defaultTaskForm)
       setStatusMessage(result.message)
@@ -363,6 +408,7 @@ function App() {
       duration: task.duration,
       importance: task.importance,
       deadline: task.deadline || '',
+      notes: task.notes || '',
     })
     setError('')
   }
@@ -380,6 +426,10 @@ function App() {
       setError('Duration must be greater than 0 minutes.')
       return
     }
+    if (editTaskForm.notes && editTaskForm.notes.length > 500) {
+      setError('Task notes must not exceed 500 characters.')
+      return
+    }
 
     await runAction('edit-task', async () => {
       const payload = {
@@ -388,6 +438,7 @@ function App() {
         duration: dur,
         importance: Number(editTaskForm.importance),
         deadline: editTaskForm.deadline || null,
+        notes: editTaskForm.notes ? editTaskForm.notes.trim() : null,
       }
       const result = await api.updateTask(editingTask.id, payload)
       await refreshDashboard()
@@ -1072,6 +1123,8 @@ function App() {
         onLogout={handleLogout}
         mobileOpen={mobileSidebarOpen}
         setMobileOpen={setMobileSidebarOpen}
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
       />
       <div className="app-main-content">
         <Header
@@ -1081,6 +1134,8 @@ function App() {
           onOpenMobileNav={() => setMobileSidebarOpen(true)}
           statusMessage={statusMessage}
           error={error}
+          theme={theme}
+          onToggleTheme={handleToggleTheme}
         />
         <main className="page-content-area">
           {activePage === 'today' && (
@@ -1148,8 +1203,18 @@ function App() {
               error={error}
             />
           )}
+          {activePage === 'history' && (
+            <HistoryPage
+              history={taskHistory}
+              loading={historyLoading}
+              error={error}
+              onNavigate={setActivePage}
+              todayIso={pageDate}
+            />
+          )}
           {activePage === 'availability' && (
             <AvailabilityPage
+              horizonDays={horizonDays}
               availability={availability}
               availabilityForm={availabilityForm}
               setAvailabilityForm={setAvailabilityForm}
@@ -1225,6 +1290,11 @@ function App() {
           )}
           {activePage === 'help' && <HelpPage />}
         </main>
+        <footer className="page-footer">
+          <span>DAYPLAN · 7-DAY CHRONO-PLANNER</span>
+          <span>Planning horizon: {horizonDays[0]?.date} to {horizonDays[6]?.date} (exactly 7 calendar dates)</span>
+          <span>End of day {settings.end_of_day}</span>
+        </footer>
       </div>
       {/* Modal Dialog for Mark Busy Time */}
       {isBusyModalOpen ? (
@@ -1242,7 +1312,7 @@ function App() {
                 onClick={() => { setIsBusyModalOpen(false); setError(''); }}
                 disabled={Boolean(busy)}
               >
-                ✕
+                &times;
               </button>
             </div>
             <p className="panel-desc">
@@ -1341,7 +1411,7 @@ function App() {
                   <input
                     type="number"
                     min="1"
-                    step="15"
+                    step="1"
                     required
                     value={editTaskForm.duration}
                     onChange={(e) => setEditTaskForm({ ...editTaskForm, duration: e.target.value })}
@@ -1380,6 +1450,22 @@ function App() {
                   />
                 </label>
               </div>
+
+              <label className="field-label">
+                <div className="field-label-row">
+                  <span>Notes <span className="input-unit">optional</span></span>
+                  <span className={`char-counter ${(editTaskForm.notes?.length || 0) >= 490 ? 'char-counter-warn' : ''}`}>
+                    {editTaskForm.notes?.length || 0} / 500
+                  </span>
+                </div>
+                <textarea
+                  rows="3"
+                  maxLength={500}
+                  placeholder="Context, links, or instructions (max 500 characters)..."
+                  value={editTaskForm.notes || ''}
+                  onChange={(e) => setEditTaskForm({ ...editTaskForm, notes: e.target.value })}
+                />
+              </label>
               <div className="modal-actions">
                 <button
                   className="button button-primary"
@@ -1402,11 +1488,6 @@ function App() {
         </div>
       ) : null}
 
-      <footer className="page-footer">
-        <span>DAYPLAN · 7-DAY CHRONO-PLANNER</span>
-        <span>Planning horizon: {horizonDays[0]?.date} to {horizonDays[6]?.date} (exactly 7 calendar dates)</span>
-        <span>End of day {settings.end_of_day}</span>
-      </footer>
     </div>
   )
 }

@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -31,6 +32,19 @@ def get_tasks(user_state: UserState = Depends(get_user_state)):
     return user_state.tasks
 
 
+@router.get("/tasks/history")
+def get_task_history(user_state: UserState = Depends(get_user_state)):
+    try:
+        history = db.get_task_history(user_id=user_state.user_id, days=30, db_path=user_state.db_path)
+    except Exception as exc:
+        logger.error("Database error retrieving task history: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail="Database error: An internal database error occurred.",
+        ) from exc
+    return {"history": history}
+
+
 @router.put("/tasks/{task_id}")
 def update_task(task_id: int, request: UpdateTaskRequest, user_state: UserState = Depends(get_user_state)):
     existing_task = next((t for t in user_state.tasks if t.id == task_id), None)
@@ -55,6 +69,8 @@ def update_task(task_id: int, request: UpdateTaskRequest, user_state: UserState 
         importance=request.importance,
         deadline=request.deadline,
         completed=new_completed,
+        completed_at=existing_task.completed_at,
+        notes=request.notes,
     )
 
     try:
@@ -72,6 +88,8 @@ def update_task(task_id: int, request: UpdateTaskRequest, user_state: UserState 
     existing_task.importance = request.importance
     existing_task.deadline = request.deadline
     existing_task.completed = new_completed
+    existing_task.completed_at = updated_task.completed_at
+    existing_task.notes = request.notes
     if new_completed and task_id in user_state.manual_placements:
         user_state.manual_placements.pop(task_id, None)
 
@@ -105,6 +123,7 @@ def set_task_completion(task_id: int, request: TaskCompletionRequest, user_state
         ) from exc
 
     existing_task.completed = new_completed
+    existing_task.completed_at = datetime.now(timezone.utc).isoformat() if new_completed else None
     if new_completed and task_id in user_state.manual_placements:
         user_state.manual_placements.pop(task_id, None)
 

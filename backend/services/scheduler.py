@@ -549,14 +549,19 @@ def generate_schedule_payload(
                 if remaining_duration <= 0:
                     break
                 chunk_len = c_end - c_start
-                if chunk_len < MIN_SESSION_DURATION:
+                if chunk_len <= 0:
                     continue
 
-                alloc = min(chunk_len, remaining_duration)
-                leftover = remaining_duration - alloc
-                if 0 < leftover < MIN_SESSION_DURATION:
-                    alloc = remaining_duration - MIN_SESSION_DURATION
-                if alloc < MIN_SESSION_DURATION:
+                if chunk_len >= remaining_duration:
+                    alloc = remaining_duration
+                elif remaining_duration > 30 and chunk_len >= 30:
+                    alloc = chunk_len
+                    leftover = remaining_duration - alloc
+                    if 0 < leftover < 30 and (remaining_duration - 30) >= 30:
+                        alloc = remaining_duration - 30
+                    if alloc < 30:
+                        continue
+                else:
                     continue
 
                 s_start = c_start

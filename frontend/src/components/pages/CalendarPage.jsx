@@ -1,4 +1,5 @@
-import React, { useState, useRef } from 'react'
+import React, { useState, useRef, useEffect } from 'react'
+import { ZapIcon, BanIcon, CoffeeIcon, CheckIcon, AlertIcon, PinIcon, TrashIcon, CloseIcon } from '../Icons'
 import {
   GRID_START_HOUR,
   GRID_END_HOUR,
@@ -65,6 +66,64 @@ export function CalendarPage({
       const todayEl = scrollWrapperRef.current.querySelector('.calendar-day-header.is-today')
       if (todayEl) {
         todayEl.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' })
+      }
+    }
+  }
+
+  const isDraggingScrollRef = useRef(false)
+  const dragScrollStartRef = useRef({ x: 0, y: 0, scrollLeft: 0, scrollTop: 0 })
+
+  useEffect(() => {
+    const onWindowMouseUp = () => {
+      if (isDraggingScrollRef.current) {
+        isDraggingScrollRef.current = false
+        if (scrollWrapperRef.current) {
+          scrollWrapperRef.current.classList.remove('is-drag-scrolling')
+        }
+      }
+    }
+    const onWindowMouseMove = (e) => {
+      if (!isDraggingScrollRef.current) return
+      const wrapper = scrollWrapperRef.current
+      if (!wrapper) return
+      const dx = e.pageX - dragScrollStartRef.current.x
+      const dy = e.pageY - dragScrollStartRef.current.y
+      if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
+        wrapper.classList.add('is-drag-scrolling')
+      }
+      wrapper.scrollLeft = dragScrollStartRef.current.scrollLeft - dx
+      wrapper.scrollTop = dragScrollStartRef.current.scrollTop - dy
+    }
+
+    window.addEventListener('mouseup', onWindowMouseUp)
+    window.addEventListener('mousemove', onWindowMouseMove)
+    return () => {
+      window.removeEventListener('mouseup', onWindowMouseUp)
+      window.removeEventListener('mousemove', onWindowMouseMove)
+    }
+  }, [])
+
+  const handleScrollMouseDown = (e) => {
+    if (e.button !== 0) return
+    if (e.target.closest('[draggable="true"], .calendar-task-card, button, input, select, textarea, a, [role="button"]')) {
+      return
+    }
+    const wrapper = scrollWrapperRef.current
+    if (!wrapper) return
+    isDraggingScrollRef.current = true
+    dragScrollStartRef.current = {
+      x: e.pageX,
+      y: e.pageY,
+      scrollLeft: wrapper.scrollLeft,
+      scrollTop: wrapper.scrollTop,
+    }
+  }
+
+  const handleScrollMouseUp = () => {
+    if (isDraggingScrollRef.current) {
+      isDraggingScrollRef.current = false
+      if (scrollWrapperRef.current) {
+        scrollWrapperRef.current.classList.remove('is-drag-scrolling')
       }
     }
   }
@@ -259,7 +318,7 @@ export function CalendarPage({
             disabled={Boolean(busy)}
             title="Auto-align: Re-optimizes unpinned tasks around your energy peaks and deadlines while keeping manual placements locked."
           >
-            {busy === 'schedule' ? 'Rebuilding…' : '⚡ Auto-align'}
+            {busy === 'schedule' ? 'Rebuilding…' : <><ZapIcon size={14} /> Auto-align</>}
           </button>
 
           <button
@@ -277,7 +336,7 @@ export function CalendarPage({
       <div className="calendar-layout">
         {/* Main Contained Time-Grid with Sticky Headers */}
         <div className="calendar-grid-container">
-          <div className="calendar-scroll-wrapper" ref={scrollWrapperRef}>
+          <div className="calendar-scroll-wrapper" ref={scrollWrapperRef} onMouseDown={handleScrollMouseDown} onMouseUp={handleScrollMouseUp}>
             <div className="calendar-grid">
               {/* Sticky Top-Left Corner Cell */}
               <div className="calendar-corner-cell">
@@ -372,7 +431,7 @@ export function CalendarPage({
                             style={{ top: `${Math.max(0, top)}px`, height: `${Math.max(0, height)}px` }}
                             title={`Busy Commitment: ${b.start_time}–${b.end_time}${b.rule_id ? ' (Recurring Rule)' : ''}`}
                           >
-                            <span className="busy-label">⛔ Busy {b.start_time}–{b.end_time}</span>
+                            <span className="busy-label"><BanIcon size={12} /> Busy {b.start_time}–{b.end_time}</span>
                           </div>
                         )
                       })
@@ -391,7 +450,7 @@ export function CalendarPage({
                           style={{ top: `${Math.max(0, top)}px`, height: `${Math.max(0, height)}px` }}
                           title={`Recovery break: ${b.start_time} - ${b.end_time}`}
                         >
-                          <span>☕ Break ({bDur}m)</span>
+                          <span><CoffeeIcon size={12} /> Break ({bDur}m)</span>
                         </div>
                       )
                     })}
@@ -406,7 +465,7 @@ export function CalendarPage({
                         }}
                       >
                         <span className="prospective-label">
-                          {dragPreview.isValid ? `✓ Place at ${dragPreview.startTime}` : `⚠ ${dragPreview.conflict}`}
+                          {dragPreview.isValid ? <><CheckIcon size={13} /> Place at {dragPreview.startTime}</> : <><AlertIcon size={13} /> {dragPreview.conflict}</>}
                         </span>
                       </div>
                     )}
@@ -447,9 +506,9 @@ export function CalendarPage({
                             <span className="task-block-time">{task.start_time}–{task.end_time}</span>
                             <div className="task-block-badges">
                               {isManual ? (
-                                <span className="placement-badge manual-badge" title="Locked manual placement">📌 Manual</span>
+                                <span className="placement-badge manual-badge" title="Locked manual placement"><PinIcon size={11} /> Manual</span>
                               ) : (
-                                <span className="placement-badge auto-badge" title="Adaptive ML placement">⚡ Auto</span>
+                                <span className="placement-badge auto-badge" title="Adaptive ML placement"><ZapIcon size={11} /> Auto</span>
                               )}
                               <span className="task-block-dur">{task.duration}m</span>
                             </div>
@@ -518,7 +577,7 @@ export function CalendarPage({
                       : ''}
                   </strong>
                 </div>
-                <div><span>Placement</span><strong>{selectedTaskDetails.is_manual ? '📌 Manual' : '⚡ Auto-placed'}</strong></div>
+                <div><span>Placement</span><strong>{selectedTaskDetails.is_manual ? <><PinIcon size={13} /> Manual</> : <><ZapIcon size={13} /> Auto-placed</>}</strong></div>
                 <div><span>Difficulty</span><strong>{selectedTaskDetails.difficulty}/5</strong></div>
                 <div><span>Importance</span><strong>{selectedTaskDetails.importance}/5</strong></div>
                 <div><span>Scheduled Date</span><strong>{selectedTaskDetails.date || 'Unscheduled'}</strong></div>
@@ -544,7 +603,7 @@ export function CalendarPage({
                       onClick={() => handleToggleTaskCompletion(rawId, !rawTask.completed, selectedTaskDetails)}
                       disabled={Boolean(busy)}
                     >
-                      {rawTask.completed ? 'Reopen task' : selectedTaskDetails.session_count > 1 ? '✓ Complete Entire Task' : '✓ Mark Complete'}
+                      {rawTask.completed ? 'Reopen task' : selectedTaskDetails.session_count > 1 ? 'Complete Entire Task' : 'Mark Complete'}
                     </button>
                     <button
                       className="button button-quiet button-sm"
@@ -607,7 +666,7 @@ export function CalendarPage({
           >
             <div className="trash-bin-content">
               <span className="trash-bin-icon" aria-hidden="true">
-                {trashFeedback === 'success' ? '✓' : trashFeedback === 'error' ? '⚠' : '🗑'}
+                {trashFeedback === 'success' ? <CheckIcon size={18} /> : trashFeedback === 'error' ? <AlertIcon size={18} /> : <TrashIcon size={18} />}
               </span>
               <div className="trash-bin-text">
                 <span className="trash-bin-label">Drop here to delete</span>
@@ -689,7 +748,7 @@ export function CalendarPage({
                 })
               ) : (
                 <div className="empty-unscheduled-note">
-                  <span className="fit-good">✓ All tasks scheduled</span>
+                  <span className="fit-good"><CheckIcon size={13} /> All tasks scheduled</span>
                   <p>All queue tasks have confirmed slots within your 7-day horizon.</p>
                 </div>
               )}
@@ -713,7 +772,7 @@ export function CalendarPage({
                 onClick={handleCloseMoveModal}
                 aria-label="Close move dialog"
               >
-                ✕
+                <CloseIcon size={16} />
               </button>
             </div>
 

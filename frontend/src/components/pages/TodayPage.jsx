@@ -1,4 +1,5 @@
 import React from 'react'
+import { CheckIcon, LockIcon, CoffeeIcon, PlusIcon, ZapIcon, ClockIcon, CalendarIcon } from '../Icons'
 
 export function TodayPage({
   todayIso,
@@ -96,7 +97,7 @@ export function TodayPage({
                     disabled={Boolean(busy)}
                     onClick={() => onToggleTaskCompletion(nextTaskDetail.id, true)}
                   >
-                    ✓ Mark Complete
+                    <><CheckIcon size={13} /> Mark Complete</>
                   </button>
                 </div>
 
@@ -229,7 +230,7 @@ export function TodayPage({
                         <div className="timeline-marker busy-marker" />
                         <div className="timeline-body">
                           <span className="timeline-busy-label">
-                            🔒 Busy Block ({item.duration} min)
+                            <><LockIcon size={13} /> Busy Block ({item.duration} min)</>
                           </span>
                         </div>
                       </div>
@@ -245,7 +246,7 @@ export function TodayPage({
                         </div>
                         <div className="timeline-marker break-marker" />
                         <div className="timeline-body">
-                          <span className="timeline-break-label">☕ Rest & Recovery Break ({item.duration} min)</span>
+                          <span className="timeline-break-label"><><CoffeeIcon size={13} /> Rest & Recovery Break ({item.duration} min)</></span>
                         </div>
                       </div>
                     )
@@ -260,58 +261,6 @@ export function TodayPage({
 
         {/* Right Column: Quick Actions & Readiness Summary */}
         <div className="today-side-col">
-          {/* Quick Actions Panel */}
-          <section className="panel quick-actions-panel">
-            <span className="eyebrow">SHORTCUTS</span>
-            <h2>Quick Actions</h2>
-            <div className="quick-actions-list">
-              <button
-                type="button"
-                className="quick-action-btn"
-                onClick={() => onNavigate('tasks')}
-              >
-                <span className="action-icon">➕</span>
-                <div className="action-text">
-                  <strong>Create Task</strong>
-                  <span>Add a new task with duration & deadline</span>
-                </div>
-              </button>
-              <button
-                type="button"
-                className="quick-action-btn"
-                onClick={() => onNavigate('readiness')}
-              >
-                <span className="action-icon">⚡</span>
-                <div className="action-text">
-                  <strong>Check In Readiness</strong>
-                  <span>Log current energy and last night's sleep</span>
-                </div>
-              </button>
-              <button
-                type="button"
-                className="quick-action-btn"
-                onClick={() => onNavigate('availability')}
-              >
-                <span className="action-icon">🕒</span>
-                <div className="action-text">
-                  <strong>Set Available Hours</strong>
-                  <span>Configure weekly working windows</span>
-                </div>
-              </button>
-              <button
-                type="button"
-                className="quick-action-btn"
-                onClick={() => onNavigate('calendar')}
-              >
-                <span className="action-icon">📅</span>
-                <div className="action-text">
-                  <strong>Explore 7-Day Plan</strong>
-                  <span>View week grid & reschedule placements</span>
-                </div>
-              </button>
-            </div>
-          </section>
-
           {/* Compact Readiness Card */}
           <section className="panel compact-readiness-panel">
             <span className="eyebrow">BIOLOGICAL STATE</span>
@@ -352,6 +301,59 @@ export function TodayPage({
               </div>
             )}
           </section>
+
+          {/* Quick Actions Panel */}
+          <section className="panel quick-actions-panel">
+            <span className="eyebrow">SHORTCUTS</span>
+            <h2>Quick Actions</h2>
+            <div className="quick-actions-list">
+              <button
+                type="button"
+                className="quick-action-btn"
+                onClick={() => onNavigate('tasks')}
+              >
+                <span className="action-icon"><PlusIcon size={14} /></span>
+                <div className="action-text">
+                  <strong>Create Task</strong>
+                  <span>Add a new task with duration & deadline</span>
+                </div>
+              </button>
+              <button
+                type="button"
+                className="quick-action-btn"
+                onClick={() => onNavigate('readiness')}
+              >
+                <span className="action-icon"><ZapIcon size={14} /></span>
+                <div className="action-text">
+                  <strong>Check In Readiness</strong>
+                  <span>Log current energy and last night's sleep</span>
+                </div>
+              </button>
+              <button
+                type="button"
+                className="quick-action-btn"
+                onClick={() => onNavigate('availability')}
+              >
+                <span className="action-icon"><ClockIcon size={14} /></span>
+                <div className="action-text">
+                  <strong>Set Available Hours</strong>
+                  <span>Configure weekly working windows</span>
+                </div>
+              </button>
+              <button
+                type="button"
+                className="quick-action-btn"
+                onClick={() => onNavigate('calendar')}
+              >
+                <span className="action-icon"><CalendarIcon size={14} /></span>
+                <div className="action-text">
+                  <strong>Explore 7-Day Plan</strong>
+                  <span>View week grid & reschedule placements</span>
+                </div>
+              </button>
+            </div>
+          </section>
+
         </div>
       </div>
     </div>

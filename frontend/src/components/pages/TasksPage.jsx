@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import { formatMinutes } from '../../utils/helpers'
+import { ClockIcon, NotesIcon, ChevronUpIcon, ChevronDownIcon } from '../Icons'
 
 export function TasksPage({
   tasks = [],
@@ -53,8 +54,8 @@ export function TasksPage({
                   Duration (mins)
                   <input
                     type="number"
-                    min="5"
-                    step="5"
+                    min="1"
+                    step="1"
                     required
                     value={taskForm.duration}
                     onChange={(e) => setTaskForm({ ...taskForm, duration: Number(e.target.value) })}
@@ -103,10 +104,27 @@ export function TasksPage({
                 </label>
               </div>
 
+              <label className="field-label">
+                <div className="field-label-row">
+                  <span>Notes (optional)</span>
+                  <span className={`char-counter ${(taskForm.notes?.length || 0) >= 490 ? 'char-counter-warn' : ''}`}>
+                    {taskForm.notes?.length || 0} / 500
+                  </span>
+                </div>
+                <textarea
+                  rows="3"
+                  maxLength={500}
+                  placeholder="Context, links, or instructions (max 500 characters)..."
+                  value={taskForm.notes || ''}
+                  onChange={(e) => setTaskForm({ ...taskForm, notes: e.target.value })}
+                  disabled={Boolean(busy)}
+                />
+              </label>
+
               <button
                 type="submit"
                 className="button button-primary button-wide"
-                disabled={Boolean(busy)}
+                disabled={Boolean(busy) || (taskForm.notes?.length || 0) > 500}
                 style={{ marginTop: '8px' }}
               >
                 {busy === 'task' ? 'Creating task…' : '+ Add Task'}
@@ -171,7 +189,8 @@ export function TasksPage({
                       <strong className="task-name-text">{task.name}</strong>
                       <div className="task-meta-chips">
                         <span className="meta-chip duration-chip">
-                          ⏱ {formatMinutes(task.duration)}
+                          <ClockIcon size={12} />
+                          <span>{formatMinutes(task.duration)}</span>
                         </span>
                         <span className="meta-chip diff-chip">
                           Diff {task.difficulty}/5
@@ -185,6 +204,12 @@ export function TasksPage({
                           </span>
                         )}
                       </div>
+                      {task.notes && (
+                        <div className="task-notes-preview" title="Task notes">
+                          <NotesIcon size={12} className="notes-icon" />
+                          <span className="task-notes-preview-text">{task.notes}</span>
+                        </div>
+                      )}
                     </div>
                     <div className="task-actions-col">
                       <button
@@ -225,7 +250,15 @@ export function TasksPage({
                   className="button button-quiet button-sm"
                   aria-label={showCompleted ? 'Collapse completed' : 'Expand completed'}
                 >
-                  {showCompleted ? 'Hide ▲' : 'Show ▼'}
+                  {showCompleted ? (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                      Hide <ChevronUpIcon size={12} />
+                    </span>
+                  ) : (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                      Show <ChevronDownIcon size={12} />
+                    </span>
+                  )}
                 </button>
               </div>
 
@@ -247,7 +280,8 @@ export function TasksPage({
                         <span className="task-name-text strike">{task.name}</span>
                         <div className="task-meta-chips">
                           <span className="meta-chip duration-chip">
-                            {formatMinutes(task.duration)}
+                            <ClockIcon size={12} />
+                            <span>{formatMinutes(task.duration)}</span>
                           </span>
                           {task.completed_at && (
                             <span className="meta-chip completed-at-chip">
@@ -255,6 +289,12 @@ export function TasksPage({
                             </span>
                           )}
                         </div>
+                        {task.notes && (
+                          <div className="task-notes-preview strike-subtle" title="Task notes">
+                            <NotesIcon size={12} className="notes-icon" />
+                            <span className="task-notes-preview-text">{task.notes}</span>
+                          </div>
+                        )}
                       </div>
                       <div className="task-actions-col">
                         <button

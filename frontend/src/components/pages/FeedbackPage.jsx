@@ -1,4 +1,5 @@
 import React from 'react'
+import { StarIcon } from '../Icons'
 import { feedbackChoices } from '../../utils/helpers'
 
 export function FeedbackPage({
@@ -45,7 +46,7 @@ export function FeedbackPage({
                   <option value="">Choose a task from your queue</option>
                   {tasks.map((task) => (
                     <option key={task.id} value={task.id}>
-                      {task.name} ({task.duration}m) {task.completed ? '✓ Completed' : ''}
+                      {task.name} ({task.duration}m) {task.completed ? '<span className="completed-tag"><CheckIcon size={12} /> Completed</span>' : ''}
                     </option>
                   ))}
                 </select>
@@ -135,7 +136,7 @@ export function FeedbackPage({
             ) : (
               <div className="feedback-history-list">
                 {[...feedback].reverse().map((entry, idx) => {
-                  const ratingVal = entry.rating ? `★ ${entry.rating}/5` : null
+                  const ratingVal = entry.rating ? <><StarIcon size={12} filled={true} /> {entry.rating}/5</> : null
                   const durText = entry.actual_duration ? `${entry.actual_duration} min` : null
 
                   return (

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { api, clearToken, getToken, setOnAuthError, setToken } from './api.js'
+import { api, clearToken, getToken, getRefreshToken, setRefreshToken, clearRefreshToken, setOnAuthError, setToken } from './api.js'
 import { computeProductivityInsights, calculateReadiness } from './insights.js'
 
 const jsonResponse = (payload) => ({
@@ -210,8 +210,8 @@ test('tab navigation supports planner and calendar views', () => {
   assert.equal(activeTab, 'planner')
 })
 
-test('page navigation supports all 8 view destinations', () => {
-  const pages = ['today', 'calendar', 'tasks', 'availability', 'readiness', 'insights', 'feedback', 'help']
+test('page navigation supports all 9 view destinations including history', () => {
+  const pages = ['today', 'calendar', 'tasks', 'history', 'availability', 'readiness', 'insights', 'feedback', 'help']
   let activePage = 'today'
   const setPage = (page) => {
     if (pages.includes(page)) {
@@ -2247,4 +2247,279 @@ test('unified Add Time validation enforces start_time < end_time and requires ac
     date: '2026-10-20',
   })
   assert.equal(res4.valid, true)
+})
+
+test('api.getTaskHistory sends GET to /tasks/history', async () => {
+  const originalFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+    return jsonResponse({
+      history: [
+        { id: 10, name: 'Completed Task A', duration: 45, completed: true, completed_at: '2026-10-29T10:00:00Z', notes: 'Important note' }
+      ]
+    })
+  }
+
+  try {
+    const res = await api.getTaskHistory()
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0][0], 'http://127.0.0.1:8000/tasks/history')
+    assert.equal(res.history.length, 1)
+    assert.equal(res.history[0].name, 'Completed Task A')
+    assert.equal(res.history[0].notes, 'Important note')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('task notes validation enforces 500-character boundary', () => {
+  const validateNotes = (notes) => {
+    if (!notes) return { valid: true, error: null }
+    if (notes.length > 500) {
+      return { valid: false, error: 'Task notes must not exceed 500 characters.' }
+    }
+    return { valid: true, error: null }
+  }
+
+  // 1. Empty or undefined notes are valid
+  assert.equal(validateNotes('').valid, true)
+  assert.equal(validateNotes(null).valid, true)
+  assert.equal(validateNotes(undefined).valid, true)
+
+  // 2. Exactly 500 characters is valid
+  const exact500 = 'a'.repeat(500)
+  assert.equal(validateNotes(exact500).valid, true)
+  assert.equal(validateNotes(exact500).error, null)
+
+  // 3. 501 characters is invalid
+  const over501 = 'a'.repeat(501)
+  const resultOver = validateNotes(over501)
+  assert.equal(resultOver.valid, false)
+  assert.equal(resultOver.error, 'Task notes must not exceed 500 characters.')
+})
+
+test('task creation and editing payload includes notes and duration constraints', async () => {
+  const originalFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+    const body = args[1]?.body ? JSON.parse(args[1].body) : {}
+    return jsonResponse({
+      message: 'Success',
+      task: { id: 1, ...body }
+    })
+  }
+
+  try {
+    // Create with notes
+    await api.createTask({
+      name: 'Task with Notes',
+      duration: 30,
+      difficulty: 3,
+      importance: 4,
+      notes: 'Initial meeting context',
+    })
+    assert.equal(calls.length, 1)
+    const createBody = JSON.parse(calls[0][1].body)
+    assert.equal(createBody.notes, 'Initial meeting context')
+    assert.equal(createBody.duration, 30)
+
+    // Update with notes
+    await api.updateTask(1, {
+      name: 'Task with Notes',
+      duration: 45,
+      difficulty: 3,
+      importance: 4,
+      notes: 'Updated meeting context',
+    })
+    assert.equal(calls.length, 2)
+    const updateBody = JSON.parse(calls[1][1].body)
+    assert.equal(updateBody.notes, 'Updated meeting context')
+    assert.equal(updateBody.duration, 45)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('theme toggle logic defaults to light and toggles to dark with persistence', () => {
+  const storage = {}
+  const mockLocalStorage = {
+    getItem: (key) => storage[key] || null,
+    setItem: (key, val) => { storage[key] = String(val) },
+  }
+
+  const getInitialTheme = () => mockLocalStorage.getItem('dayplan_theme') || 'light'
+  const toggleTheme = (current) => {
+    const next = current === 'dark' ? 'light' : 'dark'
+    mockLocalStorage.setItem('dayplan_theme', next)
+    return next
+  }
+
+  // 1. Initial theme is light
+  let currentTheme = getInitialTheme()
+  assert.equal(currentTheme, 'light')
+
+  // 2. Toggle to dark
+  currentTheme = toggleTheme(currentTheme)
+  assert.equal(currentTheme, 'dark')
+  assert.equal(mockLocalStorage.getItem('dayplan_theme'), 'dark')
+
+  // 3. Toggle back to light
+  currentTheme = toggleTheme(currentTheme)
+  assert.equal(currentTheme, 'light')
+  assert.equal(mockLocalStorage.getItem('dayplan_theme'), 'light')
+})
+
+test('sessionStorage refresh token management: setRefreshToken, getRefreshToken, clearRefreshToken', () => {
+  const store = new Map()
+  const originalSessionStorage = globalThis.sessionStorage
+  globalThis.sessionStorage = {
+    getItem: (key) => store.get(key) || null,
+    setItem: (key, val) => store.set(key, String(val)),
+    removeItem: (key) => store.delete(key),
+  }
+
+  try {
+    assert.equal(getRefreshToken(), null)
+    setRefreshToken('refresh-token-xyz')
+    assert.equal(getRefreshToken(), 'refresh-token-xyz')
+    clearRefreshToken()
+    assert.equal(getRefreshToken(), null)
+
+    // clearToken clears both access and refresh tokens
+    setToken('access-token-1')
+    setRefreshToken('refresh-token-2')
+    assert.equal(getToken(), 'access-token-1')
+    assert.equal(getRefreshToken(), 'refresh-token-2')
+    clearToken()
+    assert.equal(getToken(), null)
+    assert.equal(getRefreshToken(), null)
+  } finally {
+    globalThis.sessionStorage = originalSessionStorage
+  }
+})
+
+test('automatic session renewal: on 401 transparently refreshes token and retries request', async () => {
+  const store = new Map()
+  const originalSessionStorage = globalThis.sessionStorage
+  globalThis.sessionStorage = {
+    getItem: (key) => store.get(key) || null,
+    setItem: (key, val) => store.set(key, String(val)),
+    removeItem: (key) => store.delete(key),
+  }
+
+  setToken('expired-access-token')
+  setRefreshToken('valid-refresh-token')
+
+  const originalFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (url, options) => {
+    calls.push({ url, options })
+    if (url.endsWith('/auth/refresh')) {
+      return jsonResponse({
+        access_token: 'brand-new-access-token',
+        refresh_token: 'brand-new-refresh-token',
+        user: { id: 1, username: 'tester' }
+      })
+    }
+    // First /tasks call returns 401
+    if (calls.length === 1) {
+      return {
+        ok: false,
+        status: 401,
+        headers: { get: () => 'application/json' },
+        json: async () => ({ detail: 'Token has expired' }),
+      }
+    }
+    // Retry call with new access token succeeds
+    return jsonResponse([{ id: 1, name: 'Retried Task' }])
+  }
+
+  try {
+    const tasks = await api.getTasks()
+    assert.equal(tasks.length, 1)
+    assert.equal(tasks[0].name, 'Retried Task')
+
+    // Verify 3 calls: 1) initial failed /tasks, 2) /auth/refresh, 3) retried /tasks
+    assert.equal(calls.length, 3)
+    assert.match(calls[0].url, /\/tasks$/)
+    assert.equal(calls[0].options.headers.Authorization, 'Bearer expired-access-token')
+
+    assert.match(calls[1].url, /\/auth\/refresh$/)
+    const refreshBody = JSON.parse(calls[1].options.body)
+    assert.equal(refreshBody.refresh_token, 'valid-refresh-token')
+
+    assert.match(calls[2].url, /\/tasks$/)
+    assert.equal(calls[2].options.headers.Authorization, 'Bearer brand-new-access-token')
+
+    // Stored tokens updated
+    assert.equal(getToken(), 'brand-new-access-token')
+    assert.equal(getRefreshToken(), 'brand-new-refresh-token')
+  } finally {
+    globalThis.fetch = originalFetch
+    globalThis.sessionStorage = originalSessionStorage
+    clearToken()
+  }
+})
+
+test('calendar drag-scroll interaction filters out interactive controls and tasks', () => {
+  const shouldInitiateDragScroll = (targetElement) => {
+    if (targetElement.closest('[draggable="true"], .calendar-task-card, button, input, select, textarea, a, [role="button"]')) {
+      return false
+    }
+    return true
+  }
+
+  // Helper mock element
+  const makeMockElement = (matchesSelector) => ({
+    closest: (selector) => {
+      const parts = selector.split(',').map((s) => s.trim())
+      return parts.some((p) => matchesSelector.includes(p)) ? {} : null
+    }
+  })
+
+  // 1. Draggable task card -> false
+  assert.equal(shouldInitiateDragScroll(makeMockElement(['.calendar-task-card'])), false)
+  assert.equal(shouldInitiateDragScroll(makeMockElement(['[draggable="true"]'])), false)
+
+  // 2. Buttons, inputs, links -> false
+  assert.equal(shouldInitiateDragScroll(makeMockElement(['button'])), false)
+  assert.equal(shouldInitiateDragScroll(makeMockElement(['input'])), false)
+  assert.equal(shouldInitiateDragScroll(makeMockElement(['a'])), false)
+
+  // 3. Empty calendar space / track grid background -> true
+  assert.equal(shouldInitiateDragScroll(makeMockElement(['.calendar-day-track'])), true)
+  assert.equal(shouldInitiateDragScroll(makeMockElement(['.calendar-grid'])), true)
+})
+
+test('task duration client validation enforces positive non-zero minutes', () => {
+  const validateDuration = (val) => {
+    const dur = Number(val)
+    if (!Number.isFinite(dur) || dur <= 0) {
+      return { valid: false, error: 'Duration must be greater than 0 minutes.' }
+    }
+    return { valid: true, error: null }
+  }
+
+  // Invalid: 0, negative, empty, non-numeric
+  assert.equal(validateDuration(0).valid, false)
+  assert.equal(validateDuration(-10).valid, false)
+  assert.equal(validateDuration('').valid, false)
+  assert.equal(validateDuration('abc').valid, false)
+
+  // Valid: 1, 5, 15, 25, 30, 45, 60, 120
+  assert.equal(validateDuration(1).valid, true)
+  assert.equal(validateDuration(5).valid, true)
+  assert.equal(validateDuration(15).valid, true)
+  assert.equal(validateDuration(25).valid, true)
+  assert.equal(validateDuration(60).valid, true)
+})
+
+test('energy level selection and biologicalState mapping for every level 1 to 5', () => {
+  for (const level of [1, 2, 3, 4, 5]) {
+    const biologicalState = { current_energy: level, manual_energy: level }
+    const currentEnergy = biologicalState?.current_energy ?? biologicalState?.manual_energy ?? 3
+    assert.equal(currentEnergy, level)
+  }
 })

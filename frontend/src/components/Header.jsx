@@ -1,4 +1,5 @@
 import React from 'react'
+import { SunIcon, MoonIcon } from './Icons'
 
 export function Header({
   activePage,
@@ -7,11 +8,14 @@ export function Header({
   onOpenMobileNav,
   statusMessage,
   error,
+  theme = 'light',
+  onToggleTheme,
 }) {
   const pageTitles = {
     today: { title: "Today's Briefing", eyebrow: 'DAILY OVERVIEW' },
     calendar: { title: '7-Day Calendar', eyebrow: 'SCHEDULE & TIME TRACKS' },
     tasks: { title: 'Tasks & Queue', eyebrow: 'TASK MANAGEMENT' },
+    history: { title: 'Completion History', eyebrow: '30-DAY RETROSPECTIVE' },
     availability: { title: 'Time & Availability', eyebrow: 'HOURS & BUSY COMMITMENTS' },
     readiness: { title: 'Daily Readiness', eyebrow: 'ENERGY & SLEEP LOG' },
     insights: { title: 'Productivity Insights', eyebrow: 'PERFORMANCE & ANALYTICS' },
@@ -43,6 +47,17 @@ export function Header({
       </div>
 
       <div className="header-right">
+        {onToggleTheme && (
+          <button
+            type="button"
+            className="header-theme-toggle"
+            onClick={onToggleTheme}
+            aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+          >
+            {theme === 'dark' ? <SunIcon size={15} /> : <MoonIcon size={15} />}
+          </button>
+        )}
         {error && (
           <div className="header-error-pill" role="alert">
             <span className="error-dot" />

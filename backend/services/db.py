@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import sqlite3
 from typing import Any
-from datetime import date
+from datetime import date, datetime, time as dt_time, timedelta, timezone
 
 from models.schemas import Availability, DailyCheckIn, Feedback, Task, TimeBlock, WearableData
 
@@ -85,18 +85,32 @@ def _migrate_to_tenant_aware_schema(conn: sqlite3.Connection) -> None:
                         duration INTEGER NOT NULL CHECK(duration > 0),
                         importance INTEGER NOT NULL CHECK(importance BETWEEN 1 AND 5),
                         deadline TEXT,
-                        completed INTEGER NOT NULL DEFAULT 0
+                        completed INTEGER NOT NULL DEFAULT 0,
+                        completed_at TEXT,
+                        notes TEXT
                     );
                 """)
                 has_comp = "completed" in task_cols
                 comp_expr = "completed" if has_comp else "0"
+                has_comp_at = "completed_at" in task_cols
+                comp_at_expr = "completed_at" if has_comp_at else "NULL"
+                has_notes = "notes" in task_cols
+                notes_expr = "notes" if has_notes else "NULL"
                 conn.execute(f"""
-                    INSERT INTO tasks_new (id, user_id, name, difficulty, duration, importance, deadline, completed)
-                    SELECT id, 1, name, difficulty, duration, importance, deadline, {comp_expr}
+                    INSERT INTO tasks_new (id, user_id, name, difficulty, duration, importance, deadline, completed, completed_at, notes)
+                    SELECT id, 1, name, difficulty, duration, importance, deadline, {comp_expr}, {comp_at_expr}, {notes_expr}
                     FROM tasks;
                 """)
                 conn.execute("DROP TABLE tasks;")
                 conn.execute("ALTER TABLE tasks_new RENAME TO tasks;")
+
+            cursor = conn.execute("PRAGMA table_info(tasks)")
+            task_cols = {row["name"] for row in cursor.fetchall()}
+            if task_cols:
+                if "completed_at" not in task_cols:
+                    conn.execute("ALTER TABLE tasks ADD COLUMN completed_at TEXT DEFAULT NULL;")
+                if "notes" not in task_cols:
+                    conn.execute("ALTER TABLE tasks ADD COLUMN notes TEXT DEFAULT NULL;")
 
             # 3. availability table
             cursor = conn.execute("PRAGMA table_info(availability)")
@@ -277,6 +291,7 @@ def _migrate_to_tenant_aware_schema(conn: sqlite3.Connection) -> None:
 
             if _table_exists("tasks"):
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_user_id ON tasks(user_id);")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_user_completed_at ON tasks(user_id, completed_at);")
             if _table_exists("availability"):
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_availability_user_date ON availability(user_id, date);")
             if _table_exists("time_blocks"):
@@ -337,9 +352,18 @@ def init_db(db_path: Path | str | None = None) -> None:
                     duration INTEGER NOT NULL CHECK(duration > 0),
                     importance INTEGER NOT NULL CHECK(importance BETWEEN 1 AND 5),
                     deadline TEXT,
-                    completed INTEGER NOT NULL DEFAULT 0
+                    completed INTEGER NOT NULL DEFAULT 0,
+                    completed_at TEXT,
+                    notes TEXT
                 );
             """)
+
+            cursor = conn.execute("PRAGMA table_info(tasks)")
+            task_cols = {row["name"] for row in cursor.fetchall()}
+            if "completed_at" not in task_cols:
+                conn.execute("ALTER TABLE tasks ADD COLUMN completed_at TEXT DEFAULT NULL;")
+            if "notes" not in task_cols:
+                conn.execute("ALTER TABLE tasks ADD COLUMN notes TEXT DEFAULT NULL;")
 
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS manual_placements (
@@ -440,6 +464,7 @@ def init_db(db_path: Path | str | None = None) -> None:
 
             # Ensure indexes exist
             conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_user_id ON tasks(user_id);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_user_completed_at ON tasks(user_id, completed_at);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_availability_user_date ON availability(user_id, date);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_time_blocks_user_date ON time_blocks(user_id, date);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_recurring_busy_user ON recurring_busy_blocks(user_id);")
@@ -585,7 +610,7 @@ def load_all(db_path: Path | str | None = None, user_id: int = LEGACY_OWNER_ID) 
     try:
         # Load tasks for user
         cursor = conn.execute(
-            "SELECT id, name, difficulty, duration, importance, deadline, completed FROM tasks WHERE user_id = ? ORDER BY id",
+            "SELECT id, name, difficulty, duration, importance, deadline, completed, completed_at, notes FROM tasks WHERE user_id = ? ORDER BY id",
             (user_id,),
         )
         tasks: list[Task] = []
@@ -600,6 +625,8 @@ def load_all(db_path: Path | str | None = None, user_id: int = LEGACY_OWNER_ID) 
                     importance=row["importance"],
                     deadline=d_val,
                     completed=bool(row["completed"]),
+                    completed_at=row["completed_at"] if "completed_at" in row.keys() else None,
+                    notes=row["notes"] if "notes" in row.keys() else None,
                 )
             )
 
@@ -774,11 +801,16 @@ def add_task(task: Task, user_id: int = LEGACY_OWNER_ID, db_path: Path | str | N
     conn = get_connection(db_path)
     try:
         with conn:
+            comp_at = task.completed_at
+            if task.completed and not comp_at:
+                comp_at = datetime.now(timezone.utc).isoformat()
+                task.completed_at = comp_at
+
             if task.id is None:
                 cursor = conn.execute(
                     """
-                    INSERT INTO tasks (user_id, name, difficulty, duration, importance, deadline, completed)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO tasks (user_id, name, difficulty, duration, importance, deadline, completed, completed_at, notes)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         user_id,
@@ -788,21 +820,25 @@ def add_task(task: Task, user_id: int = LEGACY_OWNER_ID, db_path: Path | str | N
                         task.importance,
                         str(task.deadline) if task.deadline else None,
                         1 if task.completed else 0,
+                        comp_at,
+                        task.notes,
                     ),
                 )
                 task.id = cursor.lastrowid
             else:
                 conn.execute(
                     """
-                    INSERT INTO tasks (id, user_id, name, difficulty, duration, importance, deadline, completed)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO tasks (id, user_id, name, difficulty, duration, importance, deadline, completed, completed_at, notes)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET
                         name=excluded.name,
                         difficulty=excluded.difficulty,
                         duration=excluded.duration,
                         importance=excluded.importance,
                         deadline=excluded.deadline,
-                        completed=excluded.completed
+                        completed=excluded.completed,
+                        completed_at=excluded.completed_at,
+                        notes=excluded.notes
                     WHERE tasks.user_id = excluded.user_id
                     """,
                     (
@@ -814,6 +850,8 @@ def add_task(task: Task, user_id: int = LEGACY_OWNER_ID, db_path: Path | str | N
                         task.importance,
                         str(task.deadline) if task.deadline else None,
                         1 if task.completed else 0,
+                        comp_at,
+                        task.notes,
                     ),
                 )
     finally:
@@ -824,6 +862,23 @@ def update_task(task: Task, user_id: int = LEGACY_OWNER_ID, db_path: Path | str 
     conn = get_connection(db_path)
     try:
         with conn:
+            cur = conn.execute("SELECT completed, completed_at FROM tasks WHERE id = ? AND user_id = ?", (task.id, user_id))
+            row = cur.fetchone()
+            if not row:
+                return False
+            was_completed = bool(row["completed"])
+            existing_comp_at = row["completed_at"]
+
+            if task.completed:
+                if was_completed and existing_comp_at:
+                    comp_at = existing_comp_at
+                else:
+                    comp_at = task.completed_at or datetime.now(timezone.utc).isoformat()
+            else:
+                comp_at = None
+
+            task.completed_at = comp_at
+
             cursor = conn.execute(
                 """
                 UPDATE tasks
@@ -832,7 +887,9 @@ def update_task(task: Task, user_id: int = LEGACY_OWNER_ID, db_path: Path | str 
                     duration = ?,
                     importance = ?,
                     deadline = ?,
-                    completed = ?
+                    completed = ?,
+                    completed_at = ?,
+                    notes = ?
                 WHERE id = ? AND user_id = ?
                 """,
                 (
@@ -842,6 +899,8 @@ def update_task(task: Task, user_id: int = LEGACY_OWNER_ID, db_path: Path | str 
                     task.importance,
                     str(task.deadline) if task.deadline else None,
                     1 if task.completed else 0,
+                    comp_at,
+                    task.notes,
                     task.id,
                     user_id,
                 ),
@@ -852,15 +911,22 @@ def update_task(task: Task, user_id: int = LEGACY_OWNER_ID, db_path: Path | str 
 
 
 def set_task_completion(
-    task_id: int, completed: bool, user_id: int = LEGACY_OWNER_ID, db_path: Path | str | None = None
+    task_id: int, completed: bool, user_id: int = LEGACY_OWNER_ID, db_path: Path | str | None = None, completed_at: str | None = None
 ) -> bool:
     conn = get_connection(db_path)
     try:
         with conn:
-            cursor = conn.execute(
-                "UPDATE tasks SET completed = ? WHERE id = ? AND user_id = ?",
-                (1 if completed else 0, task_id, user_id),
-            )
+            if completed:
+                timestamp = completed_at or datetime.now(timezone.utc).isoformat()
+                cursor = conn.execute(
+                    "UPDATE tasks SET completed = 1, completed_at = ? WHERE id = ? AND user_id = ?",
+                    (timestamp, task_id, user_id),
+                )
+            else:
+                cursor = conn.execute(
+                    "UPDATE tasks SET completed = 0, completed_at = NULL WHERE id = ? AND user_id = ?",
+                    (task_id, user_id),
+                )
             if cursor.rowcount == 0:
                 return False
             if completed:
@@ -877,7 +943,7 @@ def get_task(task_id: int, user_id: int = LEGACY_OWNER_ID, db_path: Path | str |
     conn = get_connection(db_path)
     try:
         cursor = conn.execute(
-            "SELECT id, name, difficulty, duration, importance, deadline, completed FROM tasks WHERE id = ? AND user_id = ?",
+            "SELECT id, name, difficulty, duration, importance, deadline, completed, completed_at, notes FROM tasks WHERE id = ? AND user_id = ?",
             (task_id, user_id),
         )
         row = cursor.fetchone()
@@ -892,7 +958,61 @@ def get_task(task_id: int, user_id: int = LEGACY_OWNER_ID, db_path: Path | str |
             importance=row["importance"],
             deadline=d_val,
             completed=bool(row["completed"]),
+            completed_at=row["completed_at"] if "completed_at" in row.keys() else None,
+            notes=row["notes"] if "notes" in row.keys() else None,
         )
+    finally:
+        conn.close()
+
+
+def get_task_history(
+    user_id: int = LEGACY_OWNER_ID,
+    days: int = 30,
+    db_path: Path | str | None = None,
+) -> list[Task]:
+    conn = get_connection(db_path)
+    try:
+        today = date.today()
+        cutoff_date = today - timedelta(days=days - 1)
+
+        cursor = conn.execute(
+            """
+            SELECT id, name, difficulty, duration, importance, deadline, completed, completed_at, notes
+            FROM tasks
+            WHERE user_id = ? AND completed = 1 AND completed_at IS NOT NULL
+            ORDER BY completed_at DESC, id DESC
+            """,
+            (user_id,),
+        )
+        history: list[Task] = []
+        for row in cursor.fetchall():
+            comp_at_str = row["completed_at"]
+            if not comp_at_str:
+                continue
+            try:
+                comp_dt = datetime.fromisoformat(comp_at_str)
+                comp_date = comp_dt.date()
+            except ValueError:
+                continue
+
+            if comp_date < cutoff_date:
+                continue
+
+            d_val = date.fromisoformat(row["deadline"]) if row["deadline"] else None
+            history.append(
+                Task(
+                    id=row["id"],
+                    name=row["name"],
+                    difficulty=row["difficulty"],
+                    duration=row["duration"],
+                    importance=row["importance"],
+                    deadline=d_val,
+                    completed=True,
+                    completed_at=comp_at_str,
+                    notes=row["notes"] if "notes" in row.keys() else None,
+                )
+            )
+        return history
     finally:
         conn.close()
 

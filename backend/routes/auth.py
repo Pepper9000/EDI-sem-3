@@ -33,8 +33,13 @@ class UserProfileResponse(BaseModel):
 
 class TokenResponse(BaseModel):
     access_token: str
+    refresh_token: str | None = None
     token_type: str = "bearer"
     user: UserProfileResponse
+
+
+class RefreshTokenRequest(BaseModel):
+    refresh_token: str
 
 
 @router.post("/register", response_model=TokenResponse)
@@ -100,9 +105,11 @@ def register(request: Request, body: RegisterRequest):
 
     # Issue access token for instant session
     token = auth.create_access_token(user_id=user_id, username=clean_username, token_version=token_ver)
+    refresh_token = auth.create_refresh_token(user_id=user_id, username=clean_username, token_version=token_ver)
 
     return TokenResponse(
         access_token=token,
+        refresh_token=refresh_token,
         token_type="bearer",
         user=UserProfileResponse(
             id=new_user["id"],
@@ -156,9 +163,61 @@ def login(request: Request, body: LoginRequest):
 
     token_ver = user.get("token_version", 1)
     token = auth.create_access_token(user_id=user["id"], username=user["username"], token_version=token_ver)
+    refresh_token = auth.create_refresh_token(user_id=user["id"], username=user["username"], token_version=token_ver)
 
     return TokenResponse(
         access_token=token,
+        refresh_token=refresh_token,
+        token_type="bearer",
+        user=UserProfileResponse(
+            id=user["id"],
+            username=user["username"],
+            email=user.get("email"),
+            created_at=str(user.get("created_at") or ""),
+        ),
+    )
+
+
+@router.post("/refresh", response_model=TokenResponse)
+@limiter.limit("20/minute")
+def refresh_session(request: Request, body: RefreshTokenRequest):
+    payload = auth.decode_refresh_token(body.refresh_token)
+    try:
+        user_id = int(payload["sub"])
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid refresh token claims",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+
+    active_db = get_active_db_path()
+    user = db.get_user_by_id(user_id, db_path=active_db)
+    if not user or not user.get("is_active", 1):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User account is inactive or not found",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    expected_version = user.get("token_version", 1)
+    if payload.get("token_version") != expected_version:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session has been revoked",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    new_access_token = auth.create_access_token(
+        user_id=user["id"], username=user["username"], token_version=expected_version
+    )
+    new_refresh_token = auth.create_refresh_token(
+        user_id=user["id"], username=user["username"], token_version=expected_version
+    )
+
+    return TokenResponse(
+        access_token=new_access_token,
+        refresh_token=new_refresh_token,
         token_type="bearer",
         user=UserProfileResponse(
             id=user["id"],

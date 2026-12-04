@@ -1,4 +1,5 @@
 import React from 'react'
+import { HistoryIcon, SunIcon, MoonIcon, CloseIcon } from './Icons'
 
 export function Sidebar({
   activePage,
@@ -7,6 +8,8 @@ export function Sidebar({
   onLogout,
   mobileOpen,
   setMobileOpen,
+  theme = 'light',
+  onToggleTheme,
 }) {
   const navItems = [
     {
@@ -42,6 +45,11 @@ export function Sidebar({
           <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
         </svg>
       ),
+    },
+    {
+      id: 'history',
+      label: 'History',
+      icon: <HistoryIcon size={18} />,
     },
     {
       id: 'availability',
@@ -131,7 +139,7 @@ export function Sidebar({
               onClick={() => setMobileOpen(false)}
               aria-label="Close navigation menu"
             >
-              ✕
+              <CloseIcon size={16} />
             </button>
           )}
         </div>
@@ -157,6 +165,23 @@ export function Sidebar({
         </nav>
 
         <div className="sidebar-footer">
+          {onToggleTheme && (
+            <div className="sidebar-theme-row">
+              <button
+                type="button"
+                className="theme-toggle-btn"
+                onClick={onToggleTheme}
+                aria-label={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+                title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+              >
+                <span className="theme-toggle-icon">
+                  {theme === 'dark' ? <SunIcon size={16} /> : <MoonIcon size={16} />}
+                </span>
+                <span className="theme-toggle-label">{theme === 'dark' ? 'Light Mode' : 'Dark Mode'}</span>
+              </button>
+            </div>
+          )}
+
           <div className="sidebar-account">
             <div className="account-avatar" aria-hidden="true">
               {userInitial}

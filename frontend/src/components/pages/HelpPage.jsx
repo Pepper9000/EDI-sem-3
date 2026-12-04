@@ -1,4 +1,5 @@
 import React, { useState } from 'react'
+import { RocketIcon, ClipboardIcon, ClockIcon, LockIcon, ZapIcon, CalendarIcon, ChartIcon, ShieldIcon } from '../Icons'
 
 export function HelpPage() {
   const [openSection, setOpenSection] = useState('getting-started')
@@ -7,7 +8,7 @@ export function HelpPage() {
     {
       id: 'getting-started',
       title: '1. Getting Started with DayPlan',
-      icon: '🚀',
+      icon: <RocketIcon size={20} />,
       content: (
         <div>
           <p>
@@ -25,7 +26,7 @@ export function HelpPage() {
     {
       id: 'tasks',
       title: '2. Managing Tasks & Queue',
-      icon: '📋',
+      icon: <ClipboardIcon size={20} />,
       content: (
         <div>
           <p>
@@ -44,7 +45,7 @@ export function HelpPage() {
     {
       id: 'availability',
       title: '3. Time & Availability Configuration',
-      icon: '🕒',
+      icon: <ClockIcon size={20} />,
       content: (
         <div>
           <p>
@@ -61,7 +62,7 @@ export function HelpPage() {
     {
       id: 'busy-blocks',
       title: '4. Busy Commitments & Date Exceptions',
-      icon: '🔒',
+      icon: <LockIcon size={20} />,
       content: (
         <div>
           <p>
@@ -78,7 +79,7 @@ export function HelpPage() {
     {
       id: 'readiness',
       title: '5. Daily Readiness & Circadian Rhythm',
-      icon: '⚡',
+      icon: <ZapIcon size={20} />,
       content: (
         <div>
           <p>
@@ -96,7 +97,7 @@ export function HelpPage() {
     {
       id: 'calendar',
       title: '6. Calendar & Explicit Rescheduling',
-      icon: '📅',
+      icon: <CalendarIcon size={20} />,
       content: (
         <div>
           <p>
@@ -114,7 +115,7 @@ export function HelpPage() {
     {
       id: 'feedback',
       title: '7. Feedback Loop & Adaptive Learning',
-      icon: '📈',
+      icon: <ChartIcon size={20} />,
       content: (
         <div>
           <p>
@@ -130,7 +131,7 @@ export function HelpPage() {
     {
       id: 'security',
       title: '8. Account Security & Privacy',
-      icon: '🛡️',
+      icon: <ShieldIcon size={20} />,
       content: (
         <div>
           <p>

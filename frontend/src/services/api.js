@@ -1,7 +1,10 @@
 const API_BASE_URL = (import.meta.env?.VITE_API_BASE_URL || 'http://127.0.0.1:8000').replace(/\/$/, '')
 const TOKEN_KEY = 'dayplan_access_token'
+const REFRESH_TOKEN_KEY = 'dayplan_refresh_token'
 
 let onAuthErrorCallback = null
+let isRefreshing = false
+let refreshPromise = null
 
 function getToken() {
   try {
@@ -23,8 +26,33 @@ function setToken(token) {
   } catch {}
 }
 
+function getRefreshToken() {
+  try {
+    return typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(REFRESH_TOKEN_KEY) : null
+  } catch {
+    return null
+  }
+}
+
+function setRefreshToken(token) {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      if (token) {
+        sessionStorage.setItem(REFRESH_TOKEN_KEY, token)
+      } else {
+        sessionStorage.removeItem(REFRESH_TOKEN_KEY)
+      }
+    }
+  } catch {}
+}
+
+function clearRefreshToken() {
+  setRefreshToken(null)
+}
+
 function clearToken() {
   setToken(null)
+  setRefreshToken(null)
 }
 
 function setOnAuthError(callback) {
@@ -70,6 +98,57 @@ async function request(path, options = {}) {
     ? await response.json()
     : await response.text()
 
+  if (response.status === 401 && !options._retry && path !== '/auth/login' && path !== '/auth/register' && path !== '/auth/refresh') {
+    const rToken = getRefreshToken()
+    if (rToken) {
+      try {
+        if (!isRefreshing) {
+          isRefreshing = true
+          refreshPromise = fetch(`${API_BASE_URL}/auth/refresh`, {
+            method: 'POST',
+            headers: {
+              Accept: 'application/json',
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ refresh_token: rToken }),
+          }).then(async (res) => {
+            if (!res.ok) {
+              const errPayload = await res.json().catch(() => ({}))
+              throw new Error(errPayload.detail || 'Session refresh failed')
+            }
+            return res.json()
+          }).finally(() => {
+            isRefreshing = false
+            refreshPromise = null
+          })
+        }
+
+        const refreshData = await refreshPromise
+        if (refreshData?.access_token) {
+          setToken(refreshData.access_token)
+          if (refreshData.refresh_token) {
+            setRefreshToken(refreshData.refresh_token)
+          }
+          return request(path, {
+            ...options,
+            _retry: true,
+          })
+        }
+      } catch {
+        clearToken()
+        if (typeof onAuthErrorCallback === 'function') {
+          onAuthErrorCallback()
+        }
+        throw new Error(describeError(payload, 401))
+      }
+    } else {
+      clearToken()
+      if (typeof onAuthErrorCallback === 'function') {
+        onAuthErrorCallback()
+      }
+    }
+  }
+
   if (!response.ok) {
     if (response.status === 401) {
       clearToken()
@@ -85,6 +164,7 @@ async function request(path, options = {}) {
 
 const api = {
   getTasks: () => request('/tasks'),
+  getTaskHistory: () => request('/tasks/history'),
   createTask: (task) => request('/tasks', { method: 'POST', body: JSON.stringify(task) }),
   updateTask: (taskId, task) => request(`/tasks/${taskId}`, { method: 'PUT', body: JSON.stringify(task) }),
   deleteTask: (taskId) => request(`/tasks/${taskId}`, { method: 'DELETE' }),
@@ -156,10 +236,26 @@ const api = {
     method: 'POST',
     body: JSON.stringify(payload),
   }),
-  login: (credentials) => request('/auth/login', {
-    method: 'POST',
-    body: JSON.stringify(credentials),
-  }),
+  login: async (credentials) => {
+    const data = await request('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(credentials),
+    })
+    if (data?.access_token) setToken(data.access_token)
+    if (data?.refresh_token) setRefreshToken(data.refresh_token)
+    return data
+  },
+  refreshToken: async (token) => {
+    const rToken = token || getRefreshToken()
+    if (!rToken) throw new Error('No refresh token available')
+    const res = await request('/auth/refresh', {
+      method: 'POST',
+      body: JSON.stringify({ refresh_token: rToken }),
+    })
+    if (res?.access_token) setToken(res.access_token)
+    if (res?.refresh_token) setRefreshToken(res.refresh_token)
+    return res
+  },
   logout: async () => {
     try {
       return await request('/auth/logout', { method: 'POST' })
@@ -167,12 +263,17 @@ const api = {
       clearToken()
     }
   },
-  register: (userData) => request('/auth/register', {
-    method: 'POST',
-    body: JSON.stringify(userData),
-  }),
+  register: async (userData) => {
+    const data = await request('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(userData),
+    })
+    if (data?.access_token) setToken(data.access_token)
+    if (data?.refresh_token) setRefreshToken(data.refresh_token)
+    return data
+  },
   getMe: () => request('/auth/me'),
   getHealth: () => request('/health'),
 }
 
-export { API_BASE_URL, api, clearToken, getToken, setOnAuthError, setToken }
+export { API_BASE_URL, api, clearToken, getToken, getRefreshToken, setRefreshToken, clearRefreshToken, setOnAuthError, setToken }
