@@ -224,7 +224,7 @@ export function TasksPage({
                       <button
                         type="button"
                         className="button button-danger-quiet button-sm"
-                        onClick={() => handleTaskDelete(task.id)}
+                        onClick={() => handleTaskDelete(task)}
                         disabled={Boolean(busy)}
                         title="Delete task permanently"
                       >
@@ -308,7 +308,7 @@ export function TasksPage({
                         <button
                           type="button"
                           className="button button-danger-quiet button-sm"
-                          onClick={() => handleTaskDelete(task.id)}
+                          onClick={() => handleTaskDelete(task)}
                           disabled={Boolean(busy)}
                         >
                           Delete

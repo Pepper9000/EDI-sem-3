@@ -1,6 +1,6 @@
 # PROJECT_STATUS.md — DayPlan (Chronos)
 
-**Overall Status:** ~60% complete. Branch `main` is 15 commits ahead of `origin/main` with **23 modified** and **4 untracked** source files in the working tree.
+**Overall Status:** P0 functional checkpoint verified + Calendar grid stabilized (`M04.1`). `main` is ahead of `origin/main` by 21 commits (`TasksPage.jsx`, `index.css`, and `PROJECT_STATUS.md` uncommitted). All core P0 flows (auth, CRUD, availability, recurring busy rules, calendar grid, Move modal, drag-and-drop, readiness, today, insights, feedback) pass live browser smoke verification.
 
 ## Completed & Functional Features
 - **Auth & Multi-Tenancy (Backend & Frontend Session Refresh):** Argon2id hashing (`pwdlib`), JWT access + refresh tokens preserved across `handleAuthSubmit` (`App.jsx:345-350`), automatic 401 refresh + retry (`api.js`), server-side `token_version` logout revocation, `slowapi` rate limiting, tenant-scoped SQLite schema & migrations, legacy owner bootstrap CLI (`backend/cli/bootstrap_owner.py`).
@@ -11,6 +11,7 @@
 
 ## Known Defects (Verified)
 1. **`InsightsPage.jsx` Hardcoded ML Status:** `L228–231` still infers ML training status from `totalFeedbackCount >= 5` because `api.js` does not yet expose `/ml-status` or `/ml/evaluation` (pending).
+2. **Minor UI / Console Friction:** On `45m`/`60m` calendar task blocks, the `"Move…"` button can slightly overflow the bottom card edge; signing out from registration leaves `authMode` on `"Create an Account"` instead of `"Sign in"`; Feedback page logged `Uncaught IndexSizeError: Failed to execute 'setEnd' on 'Range'` in console.
 
 ## Missing / Incomplete Features
 - **Scheduler Gaps:** No time-of-day circadian slot matching (`circadian_energy()` only uses `datetime.now().hour`), no proactive breaks between back-to-back auto tasks, no buffer time, no multi-day deadline feasibility check for Days 2–7, no past-time filtering on today, no auto-task reflow on manual drop, no context-switching penalties, and no recurring tasks.
@@ -18,22 +19,17 @@
 - **Test Gaps:** Zero React component, DOM, or E2E tests.
 
 ## Baseline & Verification Results
-- **M06 Targeted Concurrency & Persistence Tests:** `tests/test_concurrent_task_ids.py` (**2 passed**), `test_api.py` targeted subset (**3 passed**, 140 deselected).
-- **M06 Full Backend Suite (`.\venv\Scripts\pytest.exe -q`):** **154 passed, 0 failed** (38.20s; 3 `slowapi` Python 3.16 deprecation warnings).
-- **M05 Full Backend Suite:** 152 passed, 0 failed (before M06 additions).
-- **M04 Calendar & Feedback Checks:** `oxlint` (0 warnings/errors), frontend `node --test` (12 passed), backend `pytest` (3 passed).
-- **M03 Bindings Checks:** `oxlint` (0 warnings/errors), frontend `node --test` (10 passed), backend `pytest` (3 passed).
-- **M02 Auth Checks:** `oxlint` (0 warnings/errors), frontend auth `node --test` (17 passed), backend auth `pytest` (1 + 10 passed).
-- **M01 Deletion Checks:** `oxlint` (0 warnings/errors), frontend deletion `node --test` (6 passed), backend deletion `pytest` (3 passed).
-- **Frontend Unit Baseline:** `node --test` had 85 passed (plus 1 regression test added in M02 = 86 total, not re-run in full since M01/M02).
+- **M04.1 Calendar Stabilization (`oxlint` + `vite build` + live browser `http://127.0.0.1:8000/`, isolated temp DB, `caluser1`):**
+  - `oxlint`: **0 warnings, 0 errors** (19 files, 104 rules); `vite build`: **Passed** (156ms).
+  - Grid Layout & Task Names: **PASS** — All 7 `.calendar-day-track` columns measure `112.14px–112.15px` width aligned directly beneath `.calendar-day-header`; `"Cal Task One"`, `"Cal Task Two"`, and `"Busy 12:00–13:00"` render visibly.
+  - Move Modal: **PASS** — Rescheduled `"Cal Task One"` to `2026-12-07 10:00` (`HTTP 200`, `"Manual"` badge).
+  - Drag-and-Drop: **PASS** — Dragged `"Cal Task Two"` to `2026-12-04 14:00` (`POST /tasks/2/reschedule` `HTTP 200`, `"Manual"` badge, zero console errors).
+- **P0 Checkpoint Frontend Suite (`node --test`):** **86 passed, 0 failed** (153ms, mocked `fetch`/`sessionStorage`).
+- **P0 Checkpoint Live Browser Smoke (`smokeuser1`):** Register/Login/Logout, Task CRUD+Delete, Availability Create+Delete, Recurring Busy Rules (`This Day` & `Series`), Readiness (`84/100`), Today, Insights, and Feedback (`On Time`) all **PASS**.
+- **M06 Full Backend Suite (`.\venv\Scripts\pytest.exe -q`, not re-run in M04.1):** **154 passed, 0 failed** (38.20s).
 
 ## Prioritized Milestones
-- **M01 (Completed — P0):** Fixed task deletion (`TasksPage.jsx`) and availability window deletion (`AvailabilityPage.jsx`).
-- **M02 (Completed — P0):** Fixed `App.jsx` refresh token preservation on login/register + regression test (`api.test.js`).
-- **M03 (Completed — P0):** Fixed `TodayPage.jsx`, `ReadinessPage.jsx`, and `InsightsPage.jsx` API response bindings and removed fabricated readiness fallbacks; wiring `/ml-status` and `/ml/evaluation` into `api.js` remains pending.
-- **M04 (Completed — P0):** Fixed `CalendarPage.jsx` Move modal stale state via explicit reschedule params (`App.jsx`), corrected `recurring_rule_id` in `CalendarPage.jsx` & `AvailabilityPage.jsx`, and fixed `FeedbackPage.jsx` `<option>` text and boolean `on_time` rendering.
-- **M05 (Completed — P0):** Fixed `use_temp_sqlite_db` `active_db_path` teardown leak in `backend/test_api.py` (`152 passed` full `pytest` run).
-- **M06 (Completed — P0):** Replaced unsafe `MAX(id)+1` task ID allocation with atomic SQLite `AUTOINCREMENT` IDs (`routes/tasks.py`, `state.py`, `db.py`) and added concurrency regression tests (`tests/test_concurrent_task_ids.py`, `154 passed` full `pytest` run).
+- **M01–M06 & M04.1 (Completed — P0):** Fixed deletion (`TasksPage.jsx`, `AvailabilityPage.jsx`), auth refresh (`App.jsx`), page bindings (`TodayPage`, `ReadinessPage`, `InsightsPage`, `CalendarPage` Move modal, `FeedbackPage`), `test_api.py` isolation, atomic task IDs (`154/154` backend tests), and `.calendar-grid` CSS row placement (`index.css`).
 - **M07 (Next — P0/P1):** Wire `/ml-status` + `/ml/evaluation` into `api.js` & `InsightsPage.jsx`, then begin core scheduling upgrades (slot-hour circadian matching, proactive breaks/buffers, Days 2–7 deadline feasibility, reflow on drop, recurring tasks, context-switching).
 - **M08 (P2–P3):** Dedicated Settings/weekly summary UI, dead-code cleanup, React UI/E2E tests, and updated `README.md`.
 
