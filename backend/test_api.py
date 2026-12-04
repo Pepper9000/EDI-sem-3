@@ -17,6 +17,7 @@ TEST_SECRET = "test-secret-key-32-chars-long-minimum-size!!"
 
 @pytest.fixture(autouse=True)
 def use_temp_sqlite_db(tmp_path, monkeypatch):
+    previous_db_path = state_module.active_db_path
     test_db = tmp_path / "test_dayplan.db"
     monkeypatch.setenv("DAYPLAN_DB_PATH", str(test_db))
     monkeypatch.setenv("DAYPLAN_TESTING", "1")
@@ -31,6 +32,7 @@ def use_temp_sqlite_db(tmp_path, monkeypatch):
         yield
     finally:
         client.headers.pop("Authorization", None)
+        state_module.set_active_db_path(previous_db_path)
         auth.reset_jwt_secret_cache()
         limiter.reset()
 

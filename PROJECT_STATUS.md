@@ -11,7 +11,7 @@
 
 ## Known Defects (Verified)
 1. **`InsightsPage.jsx` Hardcoded ML Status:** `L228–231` still infers ML training status from `totalFeedbackCount >= 5` because `api.js` does not yet expose `/ml-status` or `/ml/evaluation` (pending).
-2. **Backend Concurrency & Test Isolation:** `UserState.load()` + `db.add_task()` pre-assigns `MAX(id)+1` (`db.py:762, 829`), risking silent row drops under concurrent multi-user inserts. `test_api.py` leaks `state_module.active_db_path`, breaking 7 tests in `backend/tests/` during full `pytest` runs.
+2. **Backend Task ID Concurrency Race:** `UserState.load()` + `db.add_task()` pre-assigns `MAX(id)+1` (`db.py:762, 829`), risking silent row drops under concurrent multi-user inserts.
 
 ## Missing / Incomplete Features
 - **Scheduler Gaps:** No time-of-day circadian slot matching (`circadian_energy()` only uses `datetime.now().hour`), no proactive breaks between back-to-back auto tasks, no buffer time, no multi-day deadline feasibility check for Days 2–7, no past-time filtering on today, no auto-task reflow on manual drop, no context-switching penalties, and no recurring tasks.
@@ -19,23 +19,23 @@
 - **Test Gaps:** Zero React component, DOM, or E2E tests.
 
 ## Baseline & Verification Results
-- **M04 Calendar & Feedback Frontend Lint (`.\node_modules\.bin\oxlint.cmd`):** **0 warnings, 0 errors** (19 files, 104 rules).
-- **M04 Calendar & Feedback Frontend Tests (`node --test --test-name-pattern="reschedule|Move|busy|recurring" src/services/api.test.js`):** **12 passed, 0 failed** (mocked `fetch`; no React DOM/E2E execution).
-- **M04 Backend Contract Spot-Check (`pytest test_api.py -k "reschedule_valid_move or recurring_busy_block_series_removal or rich_feedback_is_stored" -q`):** **3 passed**, 140 deselected.
+- **M05 Full Backend Suite (`.\venv\Scripts\pytest.exe -q`):** **152 passed, 0 failed** (32.10s; 3 `slowapi` Python 3.16 deprecation warnings). All 143 tests in `test_api.py` and 9 tests in `tests/` now pass together against isolated `tmp_path` DBs.
+- **M04 Calendar & Feedback Checks:** `oxlint` (0 warnings/errors), frontend `node --test` (12 passed), backend `pytest` (3 passed).
 - **M03 Bindings Checks:** `oxlint` (0 warnings/errors), frontend `node --test` (10 passed), backend `pytest` (3 passed).
 - **M02 Auth Checks:** `oxlint` (0 warnings/errors), frontend auth `node --test` (17 passed), backend auth `pytest` (1 + 10 passed).
 - **M01 Deletion Checks:** `oxlint` (0 warnings/errors), frontend deletion `node --test` (6 passed), backend deletion `pytest` (3 passed).
-- **Prior Baseline (Pre-M01):** Backend full `pytest` had 145 passed / 7 failed (`active_db_path` leak); `pytest tests -q` had 9 passed; `node --test` had 85 passed.
+- **Frontend Unit Baseline:** `node --test` had 85 passed (plus 1 regression test added in M02 = 86 total, not re-run in full since M01/M02).
 
 ## Prioritized Milestones
 - **M01 (Completed — P0):** Fixed task deletion (`TasksPage.jsx`) and availability window deletion (`AvailabilityPage.jsx`).
 - **M02 (Completed — P0):** Fixed `App.jsx` refresh token preservation on login/register + regression test (`api.test.js`).
 - **M03 (Completed — P0):** Fixed `TodayPage.jsx`, `ReadinessPage.jsx`, and `InsightsPage.jsx` API response bindings and removed fabricated readiness fallbacks; wiring `/ml-status` and `/ml/evaluation` into `api.js` remains pending.
 - **M04 (Completed — P0):** Fixed `CalendarPage.jsx` Move modal stale state via explicit reschedule params (`App.jsx`), corrected `recurring_rule_id` in `CalendarPage.jsx` & `AvailabilityPage.jsx`, and fixed `FeedbackPage.jsx` `<option>` text and boolean `on_time` rendering.
-- **M05 (Next — P0):** Fix `test_api.py` `active_db_path` isolation leak, `db.add_task` ID race, and wire `/ml-status` + `/ml/evaluation` into `api.js` & `InsightsPage.jsx`.
-- **M06 (P1–P3):** Core scheduling upgrades, dedicated Settings/weekly summary UI, dead-code cleanup, React UI/E2E tests, and updated `README.md`.
+- **M05 (Completed — P0):** Fixed `use_temp_sqlite_db` `active_db_path` teardown leak in `backend/test_api.py` (`152 passed` full `pytest` run).
+- **M06 (Next — P0):** Fix `db.add_task` ID concurrency race (`backend/services/db.py`) and wire `/ml-status` + `/ml/evaluation` into `api.js` & `InsightsPage.jsx`.
+- **M07 (P1–P3):** Core scheduling upgrades, dedicated Settings/weekly summary UI, dead-code cleanup, React UI/E2E tests, and updated `README.md`.
 
 ## Next Task
-**M05 — Fix backend test isolation, task ID concurrency, and ML status wiring:**
-1. Reset `state_module.set_active_db_path(None)` in `backend/test_api.py` teardown and let SQLite `AUTOINCREMENT` handle task IDs safely in `backend/services/db.py`.
+**M06 — Fix task ID concurrency and ML status wiring:**
+1. Let SQLite `AUTOINCREMENT` handle task IDs safely in `backend/services/db.py` (`add_task` / `UserState.assign_task_id`).
 2. Add `/ml-status` and `/ml/evaluation` client methods in `frontend/src/services/api.js` and bind `InsightsPage.jsx` to them.
