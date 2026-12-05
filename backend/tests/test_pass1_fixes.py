@@ -1,4 +1,4 @@
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 import sys
 
@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from main import app
 from models.schemas import Task, Availability, DailyCheckIn
-from services import auth, db
+from services import auth, db, scheduler
 from services.state import UserState
 from services.scheduler import generate_schedule_payload
 
@@ -38,7 +38,9 @@ def create_test_user(test_db: Path, username: str, email: str) -> tuple[int, dic
 @pytest.fixture
 def isolated_client(tmp_path: Path, monkeypatch):
     test_db = tmp_path / "test_dayplan.db"
+    planning_date = date.today()
     monkeypatch.setenv("DAYPLAN_DB_PATH", str(test_db))
+    monkeypatch.setattr(scheduler, "_local_now", lambda: datetime.combine(planning_date, time(8, 0)))
     db.init_db(test_db)
     client = TestClient(app)
     return client, test_db

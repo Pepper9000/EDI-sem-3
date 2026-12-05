@@ -1,4 +1,4 @@
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 import sqlite3
 from fastapi import HTTPException
@@ -7,7 +7,7 @@ import pytest
 
 from main import app
 from models.schemas import Availability, DailyCheckIn, Task, TimeBlock
-from services import auth, db
+from services import auth, db, scheduler
 from services import state as state_module
 
 client = TestClient(app)
@@ -19,9 +19,11 @@ TEST_SECRET = "test-secret-key-32-chars-long-minimum-size!!"
 def use_temp_sqlite_db(tmp_path, monkeypatch):
     previous_db_path = state_module.active_db_path
     test_db = tmp_path / "test_dayplan.db"
+    planning_date = date.today()
     monkeypatch.setenv("DAYPLAN_DB_PATH", str(test_db))
     monkeypatch.setenv("DAYPLAN_TESTING", "1")
     monkeypatch.setenv("DAYPLAN_JWT_SECRET", TEST_SECRET)
+    monkeypatch.setattr(scheduler, "_local_now", lambda: datetime.combine(planning_date, time(8, 0)))
     from services.limiter import limiter
     limiter.reset()
     auth.reset_jwt_secret_cache()

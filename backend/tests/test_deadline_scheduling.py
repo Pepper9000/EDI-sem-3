@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 import sys
 
@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from main import app
 from services import auth, db
-from services import state as state_module
+from services import scheduler, state as state_module
 
 
 def _create_user_headers(test_db: Path, username: str) -> tuple[int, dict[str, str]]:
@@ -30,6 +30,8 @@ def _create_user_headers(test_db: Path, username: str) -> tuple[int, dict[str, s
 def isolated_client(tmp_path: Path, monkeypatch):
     test_db = tmp_path / "test_deadline_m07.db"
     monkeypatch.setenv("DAYPLAN_DB_PATH", str(test_db))
+    planning_date = date.today()
+    monkeypatch.setattr(scheduler, "_local_now", lambda: datetime.combine(planning_date, time(8, 0)))
     state_module.set_active_db_path(test_db)
     db.init_db(test_db)
     client = TestClient(app)
@@ -46,6 +48,155 @@ def _scheduled_items(payload: dict) -> list[dict]:
             if entry.get("type") == "task":
                 items.append(entry)
     return items
+
+
+def _set_scheduler_clock(monkeypatch, clock_time: time) -> date:
+    today = date.today()
+    now = datetime.combine(today, clock_time)
+    monkeypatch.setattr(scheduler, "_local_now", lambda: now)
+    return today
+
+
+def _add_availability(client, headers, target_date: date, start_time: str, end_time: str) -> None:
+    response = client.post(
+        "/availability",
+        json={"date": target_date.isoformat(), "start_time": start_time, "end_time": end_time},
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+
+
+def _add_task(client, headers, name: str, duration: int, deadline: date | None = None) -> int:
+    task_data = {
+        "name": name,
+        "difficulty": 3,
+        "duration": duration,
+        "importance": 3,
+    }
+    if deadline is not None:
+        task_data["deadline"] = deadline.isoformat()
+    response = client.post("/tasks", json=task_data, headers=headers)
+    assert response.status_code == 200, response.text
+    return response.json()["task"]["id"]
+
+
+def test_current_time_between_quarter_hour_boundaries(isolated_client, monkeypatch):
+    client, test_db = isolated_client
+    today = _set_scheduler_clock(monkeypatch, time(9, 7))
+    _, headers = _create_user_headers(test_db, "clock_between_user")
+    _add_availability(client, headers, today, "09:00", "11:00")
+    task_id = _add_task(client, headers, "Quarter Hour Start", 30, today)
+
+    response = client.get("/schedule", headers=headers)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    item = next(item for item in _scheduled_items(payload) if item["task_id"] == task_id)
+
+    assert item["start_time"] == "09:15"
+    assert next(day for day in payload["days"] if day["date"] == today.isoformat())["available_minutes"] == 105
+
+
+def test_current_time_on_quarter_hour_boundary_stays_on_boundary(isolated_client, monkeypatch):
+    client, test_db = isolated_client
+    today = _set_scheduler_clock(monkeypatch, time(9, 15))
+    _, headers = _create_user_headers(test_db, "clock_boundary_user")
+    _add_availability(client, headers, today, "09:00", "10:00")
+    task_id = _add_task(client, headers, "Exact Boundary Start", 45, today)
+
+    response = client.get("/schedule", headers=headers)
+    assert response.status_code == 200, response.text
+    item = next(item for item in _scheduled_items(response.json()) if item["task_id"] == task_id)
+
+    assert item["start_time"] == "09:15"
+
+
+def test_partially_elapsed_availability_starts_at_rounded_time(isolated_client, monkeypatch):
+    client, test_db = isolated_client
+    today = _set_scheduler_clock(monkeypatch, time(10, 7))
+    _, headers = _create_user_headers(test_db, "partial_availability_user")
+    _add_availability(client, headers, today, "09:00", "11:00")
+    task_id = _add_task(client, headers, "Remaining Availability", 45, today)
+
+    response = client.get("/schedule", headers=headers)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    item = next(item for item in _scheduled_items(payload) if item["task_id"] == task_id)
+    today_payload = next(day for day in payload["days"] if day["date"] == today.isoformat())
+
+    assert item["start_time"] == "10:15"
+    assert today_payload["available_minutes"] == 45
+
+
+def test_fully_elapsed_today_availability_uses_future_day(isolated_client, monkeypatch):
+    client, test_db = isolated_client
+    today = _set_scheduler_clock(monkeypatch, time(10, 7))
+    tomorrow = today + timedelta(days=1)
+    _, headers = _create_user_headers(test_db, "elapsed_availability_user")
+    _add_availability(client, headers, today, "09:00", "10:00")
+    _add_availability(client, headers, tomorrow, "09:00", "10:00")
+    task_id = _add_task(client, headers, "Tomorrow Task", 60, tomorrow)
+
+    response = client.get("/schedule", headers=headers)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    item = next(item for item in _scheduled_items(payload) if item["task_id"] == task_id)
+
+    assert next(day for day in payload["days"] if day["date"] == today.isoformat())["available_minutes"] == 0
+    assert item["date"] == tomorrow.isoformat()
+    assert item["start_time"] == "09:00"
+
+
+def test_elapsed_time_can_make_same_day_deadline_infeasible(isolated_client, monkeypatch):
+    client, test_db = isolated_client
+    today = _set_scheduler_clock(monkeypatch, time(10, 7))
+    _, headers = _create_user_headers(test_db, "infeasible_today_user")
+    _add_availability(client, headers, today, "09:00", "10:30")
+    task_id = _add_task(client, headers, "Same Day Deadline", 30, today)
+
+    response = client.get("/schedule", headers=headers)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    today_payload = next(day for day in payload["days"] if day["date"] == today.isoformat())
+    warning = next(warning for warning in payload["deadline_warnings"] if warning["task_id"] == task_id)
+    unscheduled = next(task for task in payload["unscheduled_tasks"] if task["task_id"] == task_id)
+
+    assert today_payload["available_minutes"] == 15
+    assert unscheduled["deadline_status"] == "at_risk"
+    assert warning["deadline_slack_minutes"] == -30
+
+
+def test_manual_placement_and_completed_task_are_preserved(isolated_client, monkeypatch):
+    client, test_db = isolated_client
+    today = _set_scheduler_clock(monkeypatch, time(10, 7))
+    _, headers = _create_user_headers(test_db, "manual_elapsed_user")
+    _add_availability(client, headers, today, "09:00", "11:00")
+    manual_id = _add_task(client, headers, "Past Manual Placement", 30, today)
+    auto_id = _add_task(client, headers, "Remaining Automatic Task", 30, today)
+    completed_id = _add_task(client, headers, "Completed Task", 30, today)
+
+    manual_response = client.post(
+        f"/tasks/{manual_id}/reschedule",
+        json={"date": today.isoformat(), "start_time": "09:00"},
+        headers=headers,
+    )
+    assert manual_response.status_code == 200, manual_response.text
+    complete_response = client.patch(
+        f"/tasks/{completed_id}/completion",
+        json={"completed": True},
+        headers=headers,
+    )
+    assert complete_response.status_code == 200, complete_response.text
+
+    response = client.get("/schedule", headers=headers)
+    assert response.status_code == 200, response.text
+    scheduled = _scheduled_items(response.json())
+    manual_item = next(item for item in scheduled if item["task_id"] == manual_id)
+    auto_item = next(item for item in scheduled if item["task_id"] == auto_id)
+
+    assert manual_item["is_manual"] is True
+    assert manual_item["start_time"] == "09:00"
+    assert auto_item["start_time"] == "10:15"
+    assert all(item["task_id"] != completed_id for item in scheduled)
 
 
 def test_high_importance_undated_task_does_not_starve_deadline_task(isolated_client):

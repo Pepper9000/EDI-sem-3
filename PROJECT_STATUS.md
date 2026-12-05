@@ -1,6 +1,6 @@
 # PROJECT_STATUS.md — DayPlan (Chronos)
 
-**Overall Status:** **M00–M07 completed** (including `M04.1` calendar stabilization and `M07.1–M07.4` deadline-aware scheduling, deadline warnings UI, ML endpoint integration, and Copilot handover). All automated backend (`167/167`) and frontend (`94/94`) tests, `oxlint` (`0` warnings / `0` errors), and `vite build` pass. Live browser verification for M07 was unavailable in this environment due to browser-agent host DNS failure (`daily-cloudcode-pa.googleapis.com: no such host`) and remains the first verification item in M08.
+**Overall Status:** **M00–M08.2 completed** (including M08.1 UI stabilization and M08.2 same-day elapsed-time protection). M08.1 browser verification confirmed the calendar, deadline warnings, Insights ML states, and 375px layout. The Feedback `IndexSizeError` was not reproduced. M08.2 adds a local-clock scheduler cutoff rounded up to 15-minute boundaries; all 173 backend tests pass.
 
 ---
 
@@ -24,6 +24,12 @@
   - **M07.3 (ML Endpoint Integration):**
     - Wired `GET /ml-status` and `GET /ml/evaluation` into `frontend/src/services/api.js`, `App.jsx` (single fetch per `refreshDashboard`, zero polling), `frontend/src/utils/mlInsights.js`, and `InsightsPage.jsx`.
     - Replaced hardcoded `totalFeedbackCount >= 5` and inaccurate feature text with exact contract states (`trained`, `untrained`, `insufficient_data`, `unavailable`, `error`) and honest LOOCV metrics (`model_brier_score`, `baseline_brier_score`, `model_accuracy`, `model_balanced_accuracy`, `limitations`) without fabricating metrics when absent or failing.
+- **M08.1 (UI Stabilization & Browser Verification):**
+  - Fixed Calendar Move-button overflow on 45m/60m cards, reset auth mode to sign-in after logout, and corrected the 375px mobile overflow/layout issue; added targeted frontend regressions.
+  - One focused browser session verified Today and Calendar deadline warnings, Insights ML status/evaluation, Calendar alignment, 375px mobile layout, and logout behavior. Feedback navigation, selection, submission, and history flows did not reproduce the reported `IndexSizeError`; no speculative Feedback change was made.
+- **M08.2 (Same-Day Elapsed-Time Guard):**
+  - Automatic scheduling and today capacity now begin at local current time rounded upward to the next 15-minute boundary. The same clipped chunks drive deadline feasibility/slack and allocation; future dates are unchanged.
+  - Existing manual placements (including earlier same-day placements) and completed tasks remain preserved. A private local-clock seam supports deterministic tests.
 
 ---
 
@@ -71,31 +77,28 @@ cd "C:\EDI sem 3\frontend"
 .\node_modules\.bin\vite.cmd
 ```
 
-### Final Verification Counts (M07 Checkpoint)
-- **Backend (`pytest -q`):** **167 passed, 0 failed** (3 existing `slowapi` deprecation warnings, `33.41s`).
-- **Frontend (`node --test`):** **94 passed, 0 failed** (`157.52ms`, mocked `fetch`/`sessionStorage` + source contracts).
+### Final Verification Counts (M08.2 Checkpoint)
+- **Backend (`pytest -q`):** **173 passed, 0 failed** (3 existing `slowapi` deprecation warnings, `51.61s`).
+- **Frontend (`node --test`):** **97 passed, 0 failed** (M08.1).
 - **Linter (`oxlint`):** **0 warnings, 0 errors** (23 files, 104 rules).
-- **Production Build (`vite build`):** **Passed** (`166ms`, 33 modules).
-- **Live Browser Verification:** Not executed for M07 (`browser` subagent failed to start due to external host DNS outage: `lookup daily-cloudcode-pa.googleapis.com: no such host`). Visual layout and runtime DOM interaction for M07 UI additions remain unverified in a live browser.
+- **Production Build (`vite build`):** **Passed** (M08.1).
+- **M08.1 Browser Verification:** One focused session completed; no browser/page errors in exercised flows. The Feedback `IndexSizeError` remains unreproduced and unresolved.
+- **M08.2 Targeted Tests:** `tests/test_deadline_scheduling.py` **19 passed**; `test_api.py` and `tests/test_pass1_fixes.py` **146 passed**.
 
 ---
 
 ## Known Defects vs. Scheduler & Product Limitations
 
-### Confirmed UI / Runtime Defects (Unresolved from M04.1)
-1. **`45m`/`60m` Calendar Card Overflow:** On shorter calendar task blocks (`45m`/`60m`), the `"Move…"` button can slightly overflow the bottom card edge.
-2. **Auth Mode Reset After Logout:** Signing out after registering leaves `authMode` on `"Create an Account"` instead of `"Sign in"`.
-3. **Feedback Page Console Error:** `FeedbackPage` previously logged `Uncaught IndexSizeError: Failed to execute 'setEnd' on 'Range'` in the browser console.
-4. **M07 Browser Smoke Pending:** Live browser verification of M07 deadline warnings, task detail metadata, mobile `375px` layout, and `InsightsPage` ML panels could not run in M07.4.
+### Confirmed UI / Runtime Defect
+1. **Feedback Page `IndexSizeError` (Unreproduced):** The reported `Range.setEnd` exception did not recur during one focused browser session covering Feedback navigation, task/answer selection, submission, and history rendering. The cause remains unconfirmed; no speculative source change was made.
 
 ### Known Scheduler Limitations (Design Scope, Not Defects)
-1. **Elapsed Clock Times Today:** Today's scheduler does not filter out already-elapsed clock times on `date.today()`.
-2. **No Proactive Break Reservation:** Breaks are inserted post-hoc only when a `>= 30m` gap already exists between placed tasks; back-to-back auto tasks do not reserve buffer/break time.
-3. **Greedy `protected_tasks` Admission:** Under overloaded in-horizon deadlines, `protected_tasks` admits tasks greedily in `-score` order rather than maximizing completed task count or total weighted value.
-4. **No Global Optimization:** Uses score-ordered forward allocation with an EDF feasibility guard rather than an exact ILP/CP-SAT global solver.
-5. **No Circadian Slot Matching:** `UserState.circadian_energy()` uses `datetime.now().hour` instead of scoring candidate slot start hours against circadian curves.
-6. **No Auto-Task Reflow on Manual Drop:** Manual placements lock a slot and reject overlaps via 400/409 rather than reflowing displaced auto tasks around the manual block.
-7. **No Recurring Tasks:** Only recurring busy rules are supported; tasks themselves do not recur.
+1. **No Proactive Break Reservation:** Breaks are inserted post-hoc only when a `>= 30m` gap already exists between placed tasks; back-to-back auto tasks do not reserve buffer/break time.
+2. **Greedy `protected_tasks` Admission:** Under overloaded in-horizon deadlines, `protected_tasks` admits tasks greedily in `-score` order rather than maximizing completed task count or total weighted value.
+3. **No Global Optimization:** Uses score-ordered forward allocation with an EDF feasibility guard rather than an exact ILP/CP-SAT global solver.
+4. **No Circadian Slot Matching:** `UserState.circadian_energy()` uses `datetime.now().hour` instead of scoring candidate slot start hours against circadian curves; deferred from M08.2.
+5. **No Auto-Task Reflow on Manual Drop:** Manual placements lock a slot and reject overlaps via 400/409 rather than reflowing displaced auto tasks around the manual block.
+6. **No Recurring Tasks:** Only recurring busy rules are supported; tasks themselves do not recur.
 
 ### Remaining Product & Test Gaps
 - Zero automated React DOM/Playwright/E2E component tests.
@@ -105,14 +108,13 @@ cd "C:\EDI sem 3\frontend"
 ---
 
 ## Prioritized Roadmap & Recommended Next Milestone
-1. **M08 (Recommended Next — Live M07 Browser Smoke + P1 Same-Day & Circadian Scheduling):**
-   - Run live browser smoke verification on `CalendarPage`, `TodayPage`, `InsightsPage` (ML status + LOOCV), and mobile (`375px`) layout, and fix the 3 confirmed minor UI defects (`Move…` overflow, `authMode` reset on logout, Feedback `Range` error).
-   - Implement P1 scheduler upgrades: same-day elapsed-time filtering (`today` slots `>= current_time` rounded to 15m) and slot-hour circadian matching (`circadian_energy_for_hour(hour)`).
+1. **M08.3 (Deferred — Circadian Slot Matching):**
+   - Score candidate slot hours against circadian energy curves without violating deadline/EDF constraints.
 2. **M09 (P1 Scheduling Extensions):** Proactive break/buffer reservation between long continuous work blocks, auto-task reflow on manual drop, and recurring tasks.
 3. **M10 (P2–P3 Polish & Testing):** Dedicated Settings/wearable UI, React component/E2E tests (Playwright or Vitest+RTL), dead-code cleanup (`backend/frontend/index.html` review), and `README.md` refresh.
 
 ### M08 Acceptance Criteria
-- Live browser run confirms M07 `TodayPage`, `CalendarPage`, `InsightsPage` ML states, and `375px` mobile layout render cleanly with zero console errors; the 3 confirmed M04.1 minor UI defects are resolved.
-- Auto-scheduler never places new tasks into elapsed clock times on `date.today()` (with explicit test clock seam so tests stay deterministic).
-- Hard tasks (`difficulty >= 4`) prefer high-circadian-energy slot hours over low-energy evening hours when slack and deadlines allow, without violating any existing deadline/EDF invariants.
-- Full `pytest`, `node --test`, `oxlint`, and `vite build` pass cleanly.
+- M08.1 browser verification covers deadline warnings, Insights ML states, Calendar alignment, logout, and 375px layout; the reported Feedback exception remains unreproduced.
+- M08.2 auto-scheduling never uses elapsed same-day clock time; current local time is rounded up to 15 minutes. Manual placements and future-day scheduling remain unchanged.
+- Circadian matching is deferred to M08.3 and was not implemented as part of M08.2.
+- Full backend test suite and `git diff --check` are run for M08.2; frontend tests, lint, and build were verified for M08.1.

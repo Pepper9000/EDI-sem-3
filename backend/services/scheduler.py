@@ -1,9 +1,20 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from ml.personalization import train_model
 from services.readiness import calculate_readiness
 from services.state import UserState, get_user_state
+
+
+def _local_now() -> datetime:
+    return datetime.now()
+
+
+def _ceil_to_quarter_hour(now: datetime) -> int:
+    minute_of_day = now.hour * 60 + now.minute
+    if now.second or now.microsecond:
+        minute_of_day += 1
+    return ((minute_of_day + 14) // 15) * 15
 
 
 def validate_task_reschedule(
@@ -19,7 +30,7 @@ def validate_task_reschedule(
     if task.completed:
         return False, "Cannot reschedule a completed task.", 0, 0
 
-    planning_start = date.today()
+    planning_start = _local_now().date()
     horizon_dates = [planning_start + timedelta(days=i) for i in range(7)]
 
     if target_date < planning_start or target_date > horizon_dates[-1]:
@@ -248,6 +259,7 @@ def get_free_contiguous_chunks(
     reserved_intervals: list[tuple[int, int]] | None,
     cutoff: int,
     user_state: UserState | None = None,
+    not_before: int = 0,
 ) -> list[tuple[int, int]]:
     """Returns sorted non-overlapping (start_minute, end_minute) free contiguous intervals."""
     state = user_state or get_user_state()
@@ -259,16 +271,17 @@ def get_free_contiguous_chunks(
     chunks: list[tuple[int, int]] = []
 
     for win_start, win_end in free_intervals:
+        effective_start = max(win_start, not_before)
         effective_end = min(win_end, cutoff)
-        if win_start >= effective_end:
+        if effective_start >= effective_end:
             continue
 
         overlapping: list[tuple[int, int]] = []
         for r_start, r_end in reserved:
-            if r_end > win_start and r_start < effective_end:
-                overlapping.append((max(win_start, r_start), min(effective_end, r_end)))
+            if r_end > effective_start and r_start < effective_end:
+                overlapping.append((max(effective_start, r_start), min(effective_end, r_end)))
 
-        cursor = win_start
+        cursor = effective_start
         for o_start, o_end in sorted(overlapping):
             if o_start > cursor:
                 chunks.append((cursor, o_start))
@@ -447,7 +460,9 @@ def generate_schedule_payload(
     user_state: UserState | None = None,
 ) -> dict:
     state = user_state or get_user_state()
-    planning_start = date.today()
+    now = _local_now()
+    planning_start = now.date()
+    earliest_today_start = _ceil_to_quarter_hour(now)
     horizon_dates = [planning_start + timedelta(days=i) for i in range(7)]
     effective_energy = state.get_effective_energy()
     user_energy = state.current_energy
@@ -723,7 +738,13 @@ def generate_schedule_payload(
 
     # 1. Calculate actual available scheduling capacity for Days 1-7 after manual placements & hard constraints
     initial_chunks_by_date: dict[date, list[tuple[int, int]]] = {
-        d: get_free_contiguous_chunks(d, day_reserved[d], cutoff, user_state=state)
+        d: get_free_contiguous_chunks(
+            d,
+            day_reserved[d],
+            cutoff,
+            user_state=state,
+            not_before=earliest_today_start if d == planning_start else 0,
+        )
         for d in horizon_dates
     }
 
@@ -1144,7 +1165,20 @@ def generate_schedule_payload(
         # Include unplaced tasks assigned to this date
         final_day_schedule.extend(unscheduled_by_date[d])
 
-        available_cap = state.available_minutes(d)
+        available_cap = (
+            sum(
+                end - start
+                for start, end in get_free_contiguous_chunks(
+                    d,
+                    [],
+                    cutoff,
+                    user_state=state,
+                    not_before=earliest_today_start,
+                )
+            )
+            if d == planning_start
+            else state.available_minutes(d)
+        )
         scheduled_mins = sum(
             entry["duration"] for entry in final_day_schedule if entry.get("type") == "task"
         )
