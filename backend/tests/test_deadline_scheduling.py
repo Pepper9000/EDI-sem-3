@@ -66,10 +66,17 @@ def _add_availability(client, headers, target_date: date, start_time: str, end_t
     assert response.status_code == 200, response.text
 
 
-def _add_task(client, headers, name: str, duration: int, deadline: date | None = None) -> int:
+def _add_task(
+    client,
+    headers,
+    name: str,
+    duration: int,
+    deadline: date | None = None,
+    difficulty: int = 3,
+) -> int:
     task_data = {
         "name": name,
-        "difficulty": 3,
+        "difficulty": difficulty,
         "duration": duration,
         "importance": 3,
     }
@@ -78,6 +85,89 @@ def _add_task(client, headers, name: str, duration: int, deadline: date | None =
     response = client.post("/tasks", json=task_data, headers=headers)
     assert response.status_code == 200, response.text
     return response.json()["task"]["id"]
+
+
+def test_demanding_task_prefers_peak_circadian_slot(isolated_client):
+    client, test_db = isolated_client
+    today = date.today()
+    _, headers = _create_user_headers(test_db, "circadian_peak_user")
+    _add_availability(client, headers, today, "08:00", "17:00")
+    task_id = _add_task(client, headers, "Demanding Work", 30, difficulty=5)
+
+    response = client.get("/schedule", headers=headers)
+    assert response.status_code == 200, response.text
+    item = next(item for item in _scheduled_items(response.json()) if item["task_id"] == task_id)
+
+    assert item["start_time"] == "09:00"
+
+
+def test_light_task_prefers_lower_energy_slot(isolated_client):
+    client, test_db = isolated_client
+    today = date.today()
+    _, headers = _create_user_headers(test_db, "circadian_light_user")
+    _add_availability(client, headers, today, "09:00", "22:00")
+    task_id = _add_task(client, headers, "Light Work", 30, difficulty=1)
+
+    response = client.get("/schedule", headers=headers)
+    assert response.status_code == 200, response.text
+    item = next(item for item in _scheduled_items(response.json()) if item["task_id"] == task_id)
+
+    assert item["start_time"] == "20:00"
+
+
+def test_urgent_deadline_uses_available_slot_before_preferred_future_slot(isolated_client):
+    client, test_db = isolated_client
+    today = date.today()
+    tomorrow = today + timedelta(days=1)
+    _, headers = _create_user_headers(test_db, "circadian_urgent_user")
+    _add_availability(client, headers, today, "20:00", "21:00")
+    _add_availability(client, headers, tomorrow, "09:00", "10:00")
+    task_id = _add_task(client, headers, "Urgent Demanding Work", 30, today, difficulty=5)
+
+    response = client.get("/schedule", headers=headers)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    item = next(item for item in _scheduled_items(payload) if item["task_id"] == task_id)
+
+    assert item["date"] == today.isoformat()
+    assert item["start_time"] == "20:00"
+    assert payload["unscheduled_tasks"] == []
+
+
+def test_demanding_task_uses_available_slot_when_peak_is_unavailable(isolated_client):
+    client, test_db = isolated_client
+    today = date.today()
+    _, headers = _create_user_headers(test_db, "circadian_fallback_user")
+    _add_availability(client, headers, today, "14:00", "15:00")
+    task_id = _add_task(client, headers, "Fallback Demanding Work", 30, difficulty=5)
+
+    response = client.get("/schedule", headers=headers)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    item = next(item for item in _scheduled_items(payload) if item["task_id"] == task_id)
+
+    assert item["start_time"] == "14:00"
+    assert payload["unscheduled_tasks"] == []
+
+
+def test_missing_circadian_data_preserves_chronological_slot_order(isolated_client, monkeypatch):
+    client, test_db = isolated_client
+    today = date.today()
+    _, headers = _create_user_headers(test_db, "circadian_missing_user")
+    _add_availability(client, headers, today, "14:00", "15:00")
+    _add_availability(client, headers, today, "09:00", "10:00")
+    monkeypatch.setattr(
+        state_module.UserState,
+        "circadian_energy_for_hour",
+        staticmethod(lambda hour: None),
+    )
+    task_id = _add_task(client, headers, "No Circadian Data Work", 30, difficulty=5)
+
+    response = client.get("/schedule", headers=headers)
+    assert response.status_code == 200, response.text
+    item = next(item for item in _scheduled_items(response.json()) if item["task_id"] == task_id)
+
+    assert item["start_time"] == "09:00"
 
 
 def test_current_time_between_quarter_hour_boundaries(isolated_client, monkeypatch):

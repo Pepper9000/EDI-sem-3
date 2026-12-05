@@ -303,13 +303,18 @@ def _consume_chunk_interval(
     chunks: list[tuple[int, int]],
     chunk_index: int,
     alloc: int,
+    start_minute: int | None = None,
 ) -> list[tuple[int, int]]:
     c_start, c_end = chunks[chunk_index]
+    alloc_start = c_start if start_minute is None else start_minute
+    alloc_end = alloc_start + alloc
     new_chunks = list(chunks)
-    if c_start + alloc < c_end:
-        new_chunks[chunk_index] = (c_start + alloc, c_end)
-    else:
-        del new_chunks[chunk_index]
+    remaining = []
+    if c_start < alloc_start:
+        remaining.append((c_start, alloc_start))
+    if alloc_end < c_end:
+        remaining.append((alloc_end, c_end))
+    new_chunks[chunk_index:chunk_index + 1] = remaining
     return new_chunks
 
 
@@ -855,11 +860,14 @@ def generate_schedule_payload(
         rem_after: int,
         other_prot: list[Any],
         cur_is_prot: bool,
+        alloc_start: int | None = None,
     ) -> bool:
         if not other_prot and (not cur_is_prot or rem_after <= 0):
             return True
         test_chunks = {d: list(chunks) for d, chunks in current_chunks_by_date.items()}
-        test_chunks[c_date] = _consume_chunk_interval(test_chunks[c_date], c_idx, alloc_mins)
+        test_chunks[c_date] = _consume_chunk_interval(
+            test_chunks[c_date], c_idx, alloc_mins, alloc_start
+        )
         check_list = list(other_prot)
         if cur_is_prot and rem_after > 0:
             check_list.append(_RemainderTask(cur_task.id, rem_after, cur_task.deadline))
@@ -903,6 +911,71 @@ def generate_schedule_payload(
                 break
 
             day_chunks = current_chunks_by_date[candidate_date]
+            preferred_slots: list[tuple[int, int, int | None]] = []
+            # Neutral difficulty keeps its existing chronological allocation behavior.
+            circadian_available = task.difficulty != 3
+            if circadian_available:
+                for chunk_idx, (c_start, c_end) in enumerate(day_chunks):
+                    latest_start = c_end - remaining_duration
+                    if latest_start < c_start:
+                        continue
+                    slot_starts = {c_start}
+                    slot_starts.update(
+                        hour * 60
+                        for hour in range(c_start // 60 + 1, 24)
+                        if hour * 60 <= latest_start
+                    )
+                    for slot_start in slot_starts:
+                        circadian_energy = state.circadian_energy_for_hour(slot_start // 60)
+                        if circadian_energy is None:
+                            circadian_available = False
+                        fit = (
+                            state.energy_fit_score(task, circadian_energy)
+                            if circadian_energy is not None
+                            else None
+                        )
+                        preferred_slots.append((slot_start, chunk_idx, fit))
+
+            if circadian_available and preferred_slots:
+                preferred_slots.sort(
+                    key=lambda slot: (
+                        -(slot[2] or 0),
+                        slot[0],
+                        slot[1],
+                    )
+                )
+            else:
+                preferred_slots.sort(key=lambda slot: (slot[0], slot[1]))
+
+            for slot_start, chunk_idx, _ in preferred_slots:
+                if not _is_commit_safe(
+                    candidate_date,
+                    chunk_idx,
+                    remaining_duration,
+                    task,
+                    0,
+                    other_protected,
+                    is_protected_task,
+                    slot_start,
+                ):
+                    continue
+                slot_end = slot_start + remaining_duration
+                day_reserved[candidate_date].append((slot_start, slot_end))
+                current_chunks_by_date[candidate_date] = _consume_chunk_interval(
+                    day_chunks,
+                    chunk_idx,
+                    remaining_duration,
+                    slot_start,
+                )
+                task_sessions.append(
+                    (candidate_date, slot_start, slot_end, remaining_duration)
+                )
+                remaining_duration = 0
+                break
+
+            if remaining_duration <= 0:
+                break
+
             chunk_idx = 0
             while chunk_idx < len(day_chunks) and remaining_duration > 0:
                 c_start, c_end = day_chunks[chunk_idx]

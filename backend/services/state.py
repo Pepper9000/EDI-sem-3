@@ -80,8 +80,10 @@ class UserState:
         minute = minutes % 60
         return f"{hour:02d}:{minute:02d}"
 
-    def circadian_energy(self) -> int:
-        hour = datetime.now().hour
+    @staticmethod
+    def circadian_energy_for_hour(hour: int) -> int | None:
+        if not 0 <= hour < 24:
+            return None
         if 9 <= hour < 12:
             return 5
         if 12 <= hour < 14:
@@ -93,6 +95,10 @@ class UserState:
         if 20 <= hour < 22:
             return 2
         return 1
+
+    def circadian_energy(self) -> int:
+        energy = self.circadian_energy_for_hour(datetime.now().hour)
+        return energy if energy is not None else 1
 
     def wearable_energy(self) -> int:
         if self.wearable_data is None:

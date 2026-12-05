@@ -7,23 +7,49 @@ import pytest
 
 from main import app
 from models.schemas import Availability, DailyCheckIn, Task, TimeBlock
+from routes import availability as availability_routes, readiness as readiness_routes
 from services import auth, db, scheduler
 from services import state as state_module
 
 client = TestClient(app)
 
 TEST_SECRET = "test-secret-key-32-chars-long-minimum-size!!"
+TEST_PLANNING_DATE = date(2026, 12, 5)
+
+
+class FrozenDate(date):
+    @classmethod
+    def today(cls):
+        return cls(TEST_PLANNING_DATE.year, TEST_PLANNING_DATE.month, TEST_PLANNING_DATE.day)
+
+
+class FrozenDateTime(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return cls.combine(TEST_PLANNING_DATE, time(8, 0), tzinfo=tz)
 
 
 @pytest.fixture(autouse=True)
 def use_temp_sqlite_db(tmp_path, monkeypatch):
     previous_db_path = state_module.active_db_path
     test_db = tmp_path / "test_dayplan.db"
-    planning_date = date.today()
+    monkeypatch.setitem(globals(), "date", FrozenDate)
+    monkeypatch.setitem(globals(), "datetime", FrozenDateTime)
+    planning_date = TEST_PLANNING_DATE
     monkeypatch.setenv("DAYPLAN_DB_PATH", str(test_db))
     monkeypatch.setenv("DAYPLAN_TESTING", "1")
     monkeypatch.setenv("DAYPLAN_JWT_SECRET", TEST_SECRET)
-    monkeypatch.setattr(scheduler, "_local_now", lambda: datetime.combine(planning_date, time(8, 0)))
+    monkeypatch.setattr(
+        scheduler,
+        "_local_now",
+        lambda: datetime.combine(planning_date, time(8, 0)),
+    )
+    monkeypatch.setattr(availability_routes, "date", FrozenDate)
+    monkeypatch.setattr(availability_routes, "datetime", FrozenDateTime)
+    monkeypatch.setattr(readiness_routes, "dt_date", FrozenDate)
+    monkeypatch.setattr(readiness_routes, "datetime", FrozenDateTime)
+    monkeypatch.setattr(state_module, "date", FrozenDate)
+    monkeypatch.setattr(state_module, "datetime", FrozenDateTime)
     from services.limiter import limiter
     limiter.reset()
     auth.reset_jwt_secret_cache()
