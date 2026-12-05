@@ -227,6 +227,33 @@ test('page navigation supports all 9 view destinations including history', () =>
   })
 })
 
+test('compact 45m and 60m calendar cards keep the Move action inside the block', () => {
+  const calendarSource = fs.readFileSync(new URL('../components/pages/CalendarPage.jsx', import.meta.url), 'utf8')
+  const cssSource = fs.readFileSync(new URL('../index.css', import.meta.url), 'utf8')
+
+  assert.match(calendarSource, /const isCompact = tDur >= 45 && tDur <= 60/)
+  assert.match(calendarSource, /calendar-task-block \$\{isCompact \? 'compact' : ''\}/)
+  assert.match(cssSource, /\.calendar-task-block\.compact \.task-quick-move-btn\s*\{[^}]*position:\s*absolute;[^}]*top:\s*3px;/s)
+  assert.match(cssSource, /\.calendar-task-block\.compact\.compact-warning \.task-block-tags/)
+})
+
+test('clearing authenticated state returns the auth form to sign-in mode', () => {
+  const appSource = fs.readFileSync(new URL('../App.jsx', import.meta.url), 'utf8')
+  const logoutStart = appSource.indexOf('const handleLogout = async () => {')
+  const logoutEnd = appSource.indexOf('\n  }', logoutStart)
+
+  assert.notEqual(logoutStart, -1)
+  assert.notEqual(logoutEnd, -1)
+  assert.match(appSource.slice(logoutStart, logoutEnd), /setAuthMode\('login'\)/)
+})
+
+test('calendar and Insights content stay within a narrow mobile viewport', () => {
+  const cssSource = fs.readFileSync(new URL('../index.css', import.meta.url), 'utf8')
+
+  assert.match(cssSource, /\.page-header\s*\{[^}]*flex-wrap:\s*wrap;/s)
+  assert.match(cssSource, /\.horizon-bars-grid\s*\{\s*grid-template-columns:\s*repeat\(7,\s*minmax\(0,\s*1fr\)\)/s)
+})
+
 test('addWeeklyAvailability sends POST to /availability/weekly with weekdays and times', async () => {
   const originalFetch = globalThis.fetch
   const calls = []

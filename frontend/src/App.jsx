@@ -372,6 +372,7 @@ function App() {
       await api.logout().catch(() => {})
     } finally {
       clearSensitiveState('Signed out successfully.')
+      setAuthMode('login')
     }
   }
 

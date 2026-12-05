@@ -1597,6 +1597,54 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
+.calendar-task-block.compact {
+  padding: 3px 6px;
+}
+
+.calendar-task-block.compact .task-block-header {
+  font-size: 8px;
+  line-height: 10px;
+  margin-bottom: 0;
+  padding-right: 34px;
+}
+
+.calendar-task-block.compact .task-block-badges {
+  display: none;
+}
+
+.calendar-task-block.compact .task-block-name {
+  font-size: 9px;
+  line-height: 1;
+}
+
+.calendar-task-block.compact .task-block-tags,
+.calendar-task-block.compact .task-part-badge {
+  display: none;
+}
+
+.calendar-task-block.compact.compact-warning .task-block-tags {
+  position: absolute;
+  left: 6px;
+  bottom: 2px;
+  display: flex;
+  gap: 0;
+  margin: 0;
+}
+
+.calendar-task-block.compact.compact-warning .task-block-tags > :not(.deadline-status-tag) {
+  display: none;
+}
+
+.calendar-task-block.compact .task-quick-move-btn {
+  position: absolute;
+  right: 4px;
+  top: 3px;
+  margin-top: 0;
+  padding: 1px 3px;
+  font-size: 8px;
+  line-height: 1;
+}
+
 .task-quick-move-btn:hover {
   background: var(--surface);
   border-color: var(--secondary);
@@ -2990,6 +3038,21 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
     min-height: 60px;
     padding: 12px 16px;
     gap: 12px;
+    flex-wrap: wrap;
+  }
+  .header-right {
+    margin-left: auto;
+  }
+  .horizon-bars-grid {
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 4px;
+  }
+  .horizon-day-col {
+    min-width: 0;
+    padding: 8px 2px;
+  }
+  .day-stats {
+    font-size: 9px;
   }
 }
 

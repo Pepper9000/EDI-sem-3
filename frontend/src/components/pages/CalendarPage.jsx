@@ -479,6 +479,7 @@ export function CalendarPage({
                       const tDur = task.duration
                       const top = (tStart - GRID_START_HOUR * 60) * PIXELS_PER_MINUTE
                       const height = Math.max(34, tDur * PIXELS_PER_MINUTE)
+                      const isCompact = tDur >= 45 && tDur <= 60
                       const isSelected = selectedTaskDetails?.task_id === task.task_id
                       const isManual = Boolean(task.is_manual)
                       const isSplit = Boolean(task.split_session || (task.session_count && task.session_count > 1))
@@ -489,7 +490,7 @@ export function CalendarPage({
                       return (
                         <div
                           key={task.session_index != null ? `cal-task-${task.task_id}-${task.session_index}` : (task.task_id || task.task)}
-                          className={`calendar-task-block ${isSelected ? 'selected' : ''} ${isManual ? 'manual-placement' : 'auto-placement'}`}
+                          className={`calendar-task-block ${isCompact ? 'compact' : ''} ${isCompact && showCompactStatus ? 'compact-warning' : ''} ${isSelected ? 'selected' : ''} ${isManual ? 'manual-placement' : 'auto-placement'}`}
                           style={{ top: `${Math.max(0, top)}px`, height: `${height}px` }}
                           title={`${task.task} (${task.duration}m${task.total_duration && task.total_duration !== task.duration ? ` of ${task.total_duration}m total` : ''}) - ${isManual ? 'Manually placed' : 'Automatically scheduled'}`}
                           draggable={!busy}
