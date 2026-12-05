@@ -293,6 +293,104 @@ def get_free_contiguous_chunks(
 
 
 MIN_SESSION_DURATION = 30
+CONTINUOUS_WORK_LIMIT_MINUTES = 90
+RECOVERY_BREAK_MINUTES = 15
+
+
+def _reserve_recovery_chunks(
+    free_chunks: list[tuple[int, int]],
+    manual_intervals: list[tuple[int, int]] | None = None,
+) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+    events = (
+        [(start, end, "free") for start, end in free_chunks]
+        + [(start, end, "manual") for start, end in (manual_intervals or [])]
+    )
+    events.sort(key=lambda event: (event[0], event[1], event[2]))
+
+    work_chunks: list[tuple[int, int]] = []
+    recovery_breaks: list[tuple[int, int]] = []
+    work_streak = 0
+    previous_end: int | None = None
+
+    for event_index, (start, end, event_type) in enumerate(events):
+        if previous_end is not None and start - previous_end >= RECOVERY_BREAK_MINUTES:
+            work_streak = 0
+
+        if event_type == "manual":
+            work_streak = min(
+                CONTINUOUS_WORK_LIMIT_MINUTES,
+                work_streak + end - start,
+            )
+            previous_end = end
+            continue
+
+        local_work: list[tuple[int, int]] = []
+        local_breaks: list[tuple[int, int]] = []
+        cursor = start
+        streak = work_streak
+        while cursor < end:
+            if streak >= CONTINUOUS_WORK_LIMIT_MINUTES:
+                if end - cursor < RECOVERY_BREAK_MINUTES:
+                    break
+                local_breaks.append((cursor, cursor + RECOVERY_BREAK_MINUTES))
+                cursor += RECOVERY_BREAK_MINUTES
+                streak = 0
+
+            work_end = min(
+                end,
+                cursor + CONTINUOUS_WORK_LIMIT_MINUTES - streak,
+            )
+            if work_end > cursor:
+                local_work.append((cursor, work_end))
+                streak += work_end - cursor
+                cursor = work_end
+
+            if cursor < end and streak >= CONTINUOUS_WORK_LIMIT_MINUTES:
+                if end - cursor < RECOVERY_BREAK_MINUTES:
+                    break
+                local_breaks.append((cursor, cursor + RECOVERY_BREAK_MINUTES))
+                cursor += RECOVERY_BREAK_MINUTES
+                streak = 0
+
+        next_manual = next(
+            (
+                later
+                for later in events[event_index + 1:]
+                if later[2] == "manual" and later[0] - end < RECOVERY_BREAK_MINUTES
+            ),
+            None,
+        )
+        if (
+            next_manual is not None
+            and streak + next_manual[1] - next_manual[0] > CONTINUOUS_WORK_LIMIT_MINUTES
+        ):
+            break_start = end - RECOVERY_BREAK_MINUTES
+            if break_start >= start:
+                trimmed_work: list[tuple[int, int]] = []
+                for work_start, work_end in local_work:
+                    if work_end <= break_start:
+                        trimmed_work.append((work_start, work_end))
+                    elif work_start < break_start:
+                        trimmed_work.append((work_start, break_start))
+                local_work = trimmed_work
+                local_breaks = [
+                    interval
+                    for interval in local_breaks
+                    if interval[1] <= break_start or interval[0] >= end
+                ]
+                local_breaks.append((break_start, end))
+                streak = 0
+            else:
+                local_work = []
+                local_breaks = []
+                streak = work_streak
+
+        work_chunks.extend(local_work)
+        recovery_breaks.extend(local_breaks)
+        work_streak = streak
+        previous_end = end
+
+    return work_chunks, recovery_breaks
 
 
 def _task_key(task: Any) -> tuple[str, int]:
@@ -742,16 +840,27 @@ def generate_schedule_payload(
         manual_entries_by_key[t_key] = entry
 
     # 1. Calculate actual available scheduling capacity for Days 1-7 after manual placements & hard constraints
-    initial_chunks_by_date: dict[date, list[tuple[int, int]]] = {
-        d: get_free_contiguous_chunks(
+    initial_chunks_by_date: dict[date, list[tuple[int, int]]] = {}
+    recovery_breaks_by_date: dict[date, list[tuple[int, int]]] = {}
+    free_minutes_by_date: dict[date, int] = {}
+    manual_minutes_by_date: dict[date, int] = {}
+    for d in horizon_dates:
+        free_chunks = get_free_contiguous_chunks(
             d,
             day_reserved[d],
             cutoff,
             user_state=state,
             not_before=earliest_today_start if d == planning_start else 0,
         )
-        for d in horizon_dates
-    }
+        free_minutes_by_date[d] = sum(end - start for start, end in free_chunks)
+        manual_intervals = list(day_reserved[d])
+        manual_minutes_by_date[d] = sum(end - start for start, end in manual_intervals)
+        work_chunks, recovery_breaks = _reserve_recovery_chunks(
+            free_chunks,
+            manual_intervals,
+        )
+        initial_chunks_by_date[d] = work_chunks
+        recovery_breaks_by_date[d] = recovery_breaks
 
     # Update deadline status & slack for manually placed tasks
     for t_key, entry in manual_entries_by_key.items():
@@ -989,8 +1098,12 @@ def generate_schedule_payload(
                 elif remaining_duration > MIN_SESSION_DURATION and chunk_len >= MIN_SESSION_DURATION:
                     alloc = chunk_len
                     leftover = remaining_duration - alloc
-                    if 0 < leftover < MIN_SESSION_DURATION and (remaining_duration - MIN_SESSION_DURATION) >= MIN_SESSION_DURATION:
-                        alloc = remaining_duration - MIN_SESSION_DURATION
+                    if 0 < leftover < MIN_SESSION_DURATION:
+                        if remaining_duration - MIN_SESSION_DURATION >= MIN_SESSION_DURATION:
+                            alloc = remaining_duration - MIN_SESSION_DURATION
+                        else:
+                            chunk_idx += 1
+                            continue
                     if alloc < MIN_SESSION_DURATION:
                         chunk_idx += 1
                         continue
@@ -1214,43 +1327,74 @@ def generate_schedule_payload(
 
     for d in horizon_dates:
         tasks_on_day = sorted(day_scheduled_tasks[d], key=lambda item: item.get("start_minute", 9999))
-        final_day_schedule = []
+        break_events: list[tuple[int, dict]] = []
 
-        for index, item in enumerate(tasks_on_day):
-            if index > 0 and final_day_schedule and final_day_schedule[-1]["type"] == "task":
-                gap = item["start_minute"] - final_day_schedule[-1]["end_minute"]
-                if gap >= 30:
-                    break_start = final_day_schedule[-1]["end_minute"]
-                    break_end = break_start + 15
-                    if state.interval_is_available(break_start, break_end, d):
-                        final_day_schedule.append({
-                            "task": "Break",
-                            "duration": 15,
-                            "start_time": state.minutes_to_time(break_start),
-                            "end_time": state.minutes_to_time(break_end),
-                            "date": str(d),
-                            "type": "break",
-                            "reason": ["15-minute recovery break between work blocks"],
-                            "explanation": "15-minute recovery break between work blocks.",
-                        })
-            final_day_schedule.append(item)
+        for break_start, break_end in recovery_breaks_by_date[d]:
+            preceding = [
+                item for item in tasks_on_day
+                if item["end_minute"] <= break_start
+            ]
+            following = [
+                item for item in tasks_on_day
+                if item["start_minute"] >= break_end
+            ]
+            if not preceding or not following:
+                continue
+            previous = max(preceding, key=lambda item: item["end_minute"])
+            next_item = min(following, key=lambda item: item["start_minute"])
+            if (
+                break_start - previous["end_minute"] >= RECOVERY_BREAK_MINUTES
+                or next_item["start_minute"] - break_end >= RECOVERY_BREAK_MINUTES
+            ):
+                continue
+            break_events.append((break_start, {
+                "task": "Break",
+                "duration": break_end - break_start,
+                "start_time": state.minutes_to_time(break_start),
+                "end_time": state.minutes_to_time(break_end),
+                "date": str(d),
+                "type": "break",
+                "reason": ["15-minute recovery break between work blocks"],
+                "explanation": "15-minute recovery break between work blocks.",
+            }))
+
+        for previous, following in zip(tasks_on_day, tasks_on_day[1:]):
+            gap = following["start_minute"] - previous["end_minute"]
+            break_start = previous["end_minute"]
+            break_end = break_start + RECOVERY_BREAK_MINUTES
+            overlaps_reserved_break = any(
+                break_start < reserved_end and break_end > reserved_start
+                for reserved_start, reserved_end in recovery_breaks_by_date[d]
+            )
+            if (
+                gap >= 2 * RECOVERY_BREAK_MINUTES
+                and not overlaps_reserved_break
+                and state.interval_is_available(break_start, break_end, d)
+            ):
+                break_events.append((break_start, {
+                    "task": "Break",
+                    "duration": RECOVERY_BREAK_MINUTES,
+                    "start_time": state.minutes_to_time(break_start),
+                    "end_time": state.minutes_to_time(break_end),
+                    "date": str(d),
+                    "type": "break",
+                    "reason": ["15-minute recovery break between work blocks"],
+                    "explanation": "15-minute recovery break between work blocks.",
+                }))
+
+        final_day_schedule = sorted(
+            [(item["start_minute"], item) for item in tasks_on_day] + break_events,
+            key=lambda event: event[0],
+        )
+        final_day_schedule = [item for _, item in final_day_schedule]
 
         # Include unplaced tasks assigned to this date
         final_day_schedule.extend(unscheduled_by_date[d])
 
         available_cap = (
-            sum(
-                end - start
-                for start, end in get_free_contiguous_chunks(
-                    d,
-                    [],
-                    cutoff,
-                    user_state=state,
-                    not_before=earliest_today_start,
-                )
-            )
-            if d == planning_start
-            else state.available_minutes(d)
+            free_minutes_by_date[d]
+            - sum(end - start for start, end in recovery_breaks_by_date[d])
+            + manual_minutes_by_date[d]
         )
         scheduled_mins = sum(
             entry["duration"] for entry in final_day_schedule if entry.get("type") == "task"

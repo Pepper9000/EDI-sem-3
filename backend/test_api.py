@@ -295,25 +295,28 @@ def test_three_hour_task_scheduled_across_today_and_tomorrow():
     assert today_tasks[0]["start_time"] == "09:00"
     assert today_tasks[0]["end_time"] == "10:00"
 
-    # Tomorrow's plan has Part 2 (120 mins)
+    # Tomorrow's plan has Parts 2 and 3 around the reserved recovery break
     tomorrow_response = client.get(f"/schedule?date={tomorrow.isoformat()}")
     assert tomorrow_response.status_code == 200
     tomorrow_payload = tomorrow_response.json()
     tomorrow_tasks = [item for item in tomorrow_payload["schedule"] if item.get("type") == "task"]
-    assert len(tomorrow_tasks) == 1
+    assert len(tomorrow_tasks) == 2
     assert tomorrow_tasks[0]["task"] == "3-Hour Deep Project (Part 2)"
-    assert tomorrow_tasks[0]["duration"] == 120
+    assert tomorrow_tasks[0]["duration"] == 90
     assert tomorrow_tasks[0]["start_time"] == "12:00"
-    assert tomorrow_tasks[0]["end_time"] == "14:00"
+    assert tomorrow_tasks[0]["end_time"] == "13:30"
+    assert tomorrow_tasks[1]["task"] == "3-Hour Deep Project (Part 3)"
+    assert tomorrow_tasks[1]["duration"] == 30
+    assert tomorrow_tasks[1]["start_time"] == "13:45"
 
     # Total duration scheduled equals 180 mins
-    assert today_tasks[0]["duration"] + tomorrow_tasks[0]["duration"] == 180
+    assert today_tasks[0]["duration"] + sum(item["duration"] for item in tomorrow_tasks) == 180
 
     # Days array in payload has the task on day 0 (today) and day 1 (tomorrow)
     days = payload["days"]
     assert len(days) == 7
     assert len([t for t in days[0]["schedule"] if t.get("type") == "task"]) == 1
-    assert len([t for t in days[1]["schedule"] if t.get("type") == "task"]) == 1
+    assert len([t for t in days[1]["schedule"] if t.get("type") == "task"]) == 2
 
 
 def test_task_with_deadline_today_never_moved_to_tomorrow():
@@ -361,7 +364,7 @@ def test_task_with_deadline_today_never_moved_to_tomorrow():
     assert "deadline prevents scheduling on future dates" in today_unscheduled[0]["reason"].lower()
 
 
-def test_task_scheduled_at_most_once_across_seven_day_horizon():
+def test_task_scheduled_within_duration_across_seven_day_horizon():
     today = date.today()
 
     client.delete("/tasks")
@@ -388,14 +391,15 @@ def test_task_scheduled_at_most_once_across_seven_day_horizon():
     assert response.status_code == 200
     payload = response.json()
 
-    all_scheduled_task_ids = []
+    scheduled_minutes = {}
     for day in payload["days"]:
         for item in day["schedule"]:
             if item.get("type") == "task":
-                all_scheduled_task_ids.append(item["task_id"])
+                scheduled_minutes[item["task_id"]] = scheduled_minutes.get(item["task_id"], 0) + item["duration"]
 
-    # Ensure every task ID appears at most once across all 7 days
-    assert len(all_scheduled_task_ids) == len(set(all_scheduled_task_ids))
+    # Sessions may be split around reserved recovery, but each task is scheduled once in total.
+    assert len(scheduled_minutes) == 5
+    assert all(duration == 60 for duration in scheduled_minutes.values())
 
 
 def test_tasks_respect_availability_deadlines_cutoff_and_non_overlap():
@@ -491,11 +495,11 @@ def test_duplicate_or_overlapping_availability_windows_do_not_inflate_available_
     avail_list = client.get("/availability").json()
     assert len(avail_list) == 2
 
-    # Verify available minutes calculation: 12:00 to 18:00 is 360 minutes
+    # Six hours of availability include three 15-minute recovery reservations.
     schedule_res = client.get(f"/schedule?date={tomorrow.isoformat()}")
     assert schedule_res.status_code == 200
     schedule_data = schedule_res.json()
-    assert schedule_data["available_minutes"] == 360
+    assert schedule_data["available_minutes"] == 315
     assert schedule_data["available_minutes"] == schedule_data["scheduled_minutes"] + schedule_data["unused_minutes"]
 
 
@@ -604,9 +608,9 @@ def test_selecting_date_shows_actual_schedule_and_statistics():
     assert day3_res.status_code == 200
     day3_data = day3_res.json()
     assert day3_data["date"] == day_three.isoformat()
-    assert day3_data["available_minutes"] == 180
+    assert day3_data["available_minutes"] == 165
     assert day3_data["scheduled_minutes"] == 90
-    assert day3_data["unused_minutes"] == 90
+    assert day3_data["unused_minutes"] == 75
     assert day3_data["available_minutes"] == day3_data["scheduled_minutes"] + day3_data["unused_minutes"]
     tasks_on_day3 = [item for item in day3_data["schedule"] if item.get("type") == "task"]
     assert len(tasks_on_day3) == 1
@@ -1189,9 +1193,9 @@ def test_weekly_availability_overlapping_does_not_inflate_minutes():
     avail = client.get("/availability").json()
     assert len(avail) == 2
 
-    # Check schedule available minutes: union is 10:00 to 13:00 = 180 min, NOT 240 min
+    # The 180-minute union includes one reserved 15-minute recovery break.
     sched = client.get(f"/schedule?date={today.isoformat()}").json()
-    assert sched["available_minutes"] == 180
+    assert sched["available_minutes"] == 165
 
 
 def test_weekly_availability_survives_backend_reinitialization():
@@ -1228,12 +1232,12 @@ def test_planner_and_calendar_reflect_same_availability():
     sched = client.get("/schedule").json()
     all_avail = client.get("/availability").json()
 
-    # The 7 days in sched['days'] (Calendar time-grid) and weekly overview must match all_avail
+    # The 7 days in sched['days'] reflect merged availability minus recovery reservations.
     for day in sched["days"]:
         day_date = day["date"]
         matching_avail = [w for w in all_avail if w["date"] == day_date]
         if matching_avail:
-            assert day["available_minutes"] == 180
+            assert day["available_minutes"] == 165
         else:
             assert day["available_minutes"] == 0
 
@@ -4011,24 +4015,32 @@ def test_long_task_split_across_two_days():
     d2_tasks = [t for t in day2_sched if t.get("type") == "task"]
 
     assert len(d1_tasks) == 1
-    assert len(d2_tasks) == 1
+    assert len(d2_tasks) == 2
 
     # Part 1: 90 mins on Day 1
     assert d1_tasks[0]["task"] == "Quarterly Strategy Doc (Part 1)"
     assert d1_tasks[0]["duration"] == 90
     assert d1_tasks[0]["total_duration"] == 240
     assert d1_tasks[0]["session_index"] == 1
-    assert d1_tasks[0]["session_count"] == 2
+    assert d1_tasks[0]["session_count"] == 3
 
-    # Part 2: 150 mins on Day 2
+    # Parts 2 and 3 use Day 2 capacity around the reserved recovery break.
     assert d2_tasks[0]["task"] == "Quarterly Strategy Doc (Part 2)"
-    assert d2_tasks[0]["duration"] == 150
-    assert d2_tasks[0]["total_duration"] == 240
+    assert d2_tasks[0]["duration"] == 90
     assert d2_tasks[0]["session_index"] == 2
-    assert d2_tasks[0]["session_count"] == 2
+    assert d2_tasks[0]["session_count"] == 3
+    assert d2_tasks[0]["start_time"] == "09:00"
+    assert d2_tasks[0]["end_time"] == "10:30"
+    assert d2_tasks[1]["task"] == "Quarterly Strategy Doc (Part 3)"
+    assert d2_tasks[1]["duration"] == 60
+    assert d2_tasks[1]["total_duration"] == 240
+    assert d2_tasks[1]["session_index"] == 3
+    assert d2_tasks[1]["session_count"] == 3
+    assert d2_tasks[1]["start_time"] == "10:45"
+    assert d2_tasks[1]["end_time"] == "11:45"
 
     # Total duration = 240m
-    assert d1_tasks[0]["duration"] + d2_tasks[0]["duration"] == 240
+    assert d1_tasks[0]["duration"] + sum(item["duration"] for item in d2_tasks) == 240
 
 
 def test_long_task_split_exact_90_today_and_150_tomorrow():
@@ -4072,31 +4084,38 @@ def test_long_task_split_exact_90_today_and_150_tomorrow():
     today_tasks = [t for t in today_sched if t.get("type") == "task"]
     tomorrow_tasks = [t for t in tomorrow_sched if t.get("type") == "task"]
 
-    # Must schedule 90 minutes today and 150 minutes tomorrow, NOT all 240 minutes tomorrow
+    # Schedule 90 minutes today and 150 tomorrow around its recovery reservation.
     assert len(today_tasks) == 1
-    assert len(tomorrow_tasks) == 1
+    assert len(tomorrow_tasks) == 2
 
     # Both sessions tied to same logical task ID
     assert today_tasks[0]["task_id"] == task_id
-    assert tomorrow_tasks[0]["task_id"] == task_id
+    assert all(item["task_id"] == task_id for item in tomorrow_tasks)
 
     # Today: 90 mins (Part 1)
     assert today_tasks[0]["task"] == "Full Stack Architecture Review (Part 1)"
     assert today_tasks[0]["duration"] == 90
     assert today_tasks[0]["total_duration"] == 240
     assert today_tasks[0]["session_index"] == 1
-    assert today_tasks[0]["session_count"] == 2
+    assert today_tasks[0]["session_count"] == 3
     assert today_tasks[0]["start_time"] == "09:00"
     assert today_tasks[0]["end_time"] == "10:30"
 
-    # Tomorrow: 150 mins (Part 2)
+    # Tomorrow: Parts 2 and 3 total 150 minutes around the reserved break.
     assert tomorrow_tasks[0]["task"] == "Full Stack Architecture Review (Part 2)"
-    assert tomorrow_tasks[0]["duration"] == 150
+    assert tomorrow_tasks[0]["duration"] == 90
     assert tomorrow_tasks[0]["total_duration"] == 240
     assert tomorrow_tasks[0]["session_index"] == 2
-    assert tomorrow_tasks[0]["session_count"] == 2
+    assert tomorrow_tasks[0]["session_count"] == 3
     assert tomorrow_tasks[0]["start_time"] == "09:00"
-    assert tomorrow_tasks[0]["end_time"] == "11:30"
+    assert tomorrow_tasks[0]["end_time"] == "10:30"
+    assert tomorrow_tasks[1]["task"] == "Full Stack Architecture Review (Part 3)"
+    assert tomorrow_tasks[1]["duration"] == 60
+    assert tomorrow_tasks[1]["total_duration"] == 240
+    assert tomorrow_tasks[1]["session_index"] == 3
+    assert tomorrow_tasks[1]["session_count"] == 3
+    assert tomorrow_tasks[1]["start_time"] == "10:45"
+    assert tomorrow_tasks[1]["end_time"] == "11:45"
 
     # Assertions that aggregate scheduled minutes equal the original task duration
     aggregate_scheduled_minutes = sum(t["duration"] for t in today_tasks + tomorrow_tasks)

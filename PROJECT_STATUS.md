@@ -1,6 +1,6 @@
 # PROJECT_STATUS.md — DayPlan (Chronos)
 
-**Overall Status:** M00–M08 implementation is complete, including M08.1 UI stabilization, M08.2 same-day elapsed-time protection, and M08.3 circadian slot matching. M08.1 browser verification confirmed the calendar, deadline warnings, Insights ML states, and 375px layout. The Feedback `IndexSizeError` was not reproduced. History filtering now uses local dates for timezone-aware completion timestamps; scheduler tests use a consistent fixed local date and clock. The full backend suite passes.
+**Overall Status:** M00–M09.1 implementation is complete, including proactive break and buffer reservation. M08.1 browser verification confirmed the calendar, deadline warnings, Insights ML states, and 375px layout. The Feedback `IndexSizeError` was not reproduced. History filtering now uses local dates for timezone-aware completion timestamps; scheduler tests use a consistent fixed local date and clock. The full backend suite passes.
 
 ---
 
@@ -33,6 +33,12 @@
 - **M08.3 (Circadian Slot Matching):**
   - Reuses the existing fixed circadian energy profile and energy-fit score to prefer compatible start hours for tasks that fit within one available contiguous interval.
   - Circadian ranking is a soft, deterministic preference. Deadline-protection checks apply to preferred placements; if no preferred full placement is safe or circadian data is unavailable, the existing chronological allocator remains the fallback. Split-session numbering remains chronological.
+- **M09.1 (Proactive Break and Buffer Reservation):**
+  - Adds internal defaults of 90 minutes of continuous work followed by a 15-minute recovery period; no existing break configuration was available.
+  - Reserves recovery intervals before EDF feasibility checks and automatic allocation, so deadline feasibility, slack, and reported available capacity use the same reduced work chunks.
+  - Existing availability gaps of at least 15 minutes count as recovery. Manual placements remain fixed and are included when reserving surrounding recovery capacity; completed/historical sessions are not moved or deleted.
+  - Emits the existing break response format only when scheduled work occurs on both sides of a reserved recovery interval. Existing idle-gap breaks are preserved, and unused trailing reservations do not become schedule events.
+  - Keeps task splits at or above the 30-minute minimum where a split is required and numbers split sessions chronologically.
 
 ---
 
@@ -80,8 +86,8 @@ cd "C:\EDI sem 3\frontend"
 .\node_modules\.bin\vite.cmd
 ```
 
-### Final Verification Counts (M08 Checkpoint)
-- **Backend (`pytest -q`):** **179 passed, 0 failed** (3 existing `slowapi` deprecation warnings).
+### Final Verification Counts (M09.1 Checkpoint)
+- **Backend (`pytest -q`):** **186 passed, 0 failed** (3 existing `slowapi` deprecation warnings; M09.1).
 - **Frontend (`node --test`):** **97 passed, 0 failed** (M08.1).
 - **Linter (`oxlint`):** **0 warnings, 0 errors** (23 files, 104 rules).
 - **Production Build (`vite build`):** **Passed** (M08.1).
@@ -93,6 +99,9 @@ cd "C:\EDI sem 3\frontend"
 - **History Timezone Root Cause:** UTC completion timestamps were compared by their raw UTC date to a local-date cutoff, excluding a completion at the inclusive boundary near local midnight. Aware timestamps are now converted to local dates before filtering; naive timestamps retain their prior handling.
 - **History Boundary Tests:** `test_history_30_day_boundary_and_sorting` and the deterministic UTC/local-boundary regression both pass.
 - **Affected Scheduler/History Tests:** **13 passed**.
+- **M09.1 Targeted Scheduler/API Tests:** **40 passed**; includes recovery thresholds, natural gaps, split sessions, deadline feasibility, manual placements, capacity reporting, and minimum session behavior.
+- **M09.1 Full Backend Suite:** **186 passed, 0 failed**.
+- **M09.1 Diff Check:** `git diff --check` passed.
 
 ---
 
@@ -102,7 +111,7 @@ cd "C:\EDI sem 3\frontend"
 1. **Feedback Page `IndexSizeError` (Unreproduced):** The reported `Range.setEnd` exception did not recur during one focused browser session covering Feedback navigation, task/answer selection, submission, and history rendering. The cause remains unconfirmed; no speculative source change was made.
 
 ### Known Scheduler Limitations (Design Scope, Not Defects)
-1. **No Proactive Break Reservation:** Breaks are inserted post-hoc only when a `>= 30m` gap already exists between placed tasks; back-to-back auto tasks do not reserve buffer/break time.
+1. **Fixed Manual Placements:** Manual tasks remain locked and are never split or moved. An existing manual placement longer than 90 minutes cannot be interrupted by an inserted recovery break; automatic capacity is reserved around manual intervals where possible.
 2. **Greedy `protected_tasks` Admission:** Under overloaded in-horizon deadlines, `protected_tasks` admits tasks greedily in `-score` order rather than maximizing completed task count or total weighted value.
 3. **No Global Optimization:** Uses score-ordered forward allocation with an EDF feasibility guard rather than an exact ILP/CP-SAT global solver.
 4. **Fixed Circadian Profile:** Slot matching uses the existing fixed hourly profile and is not personalized from biological measurements or learned predictions.
@@ -117,7 +126,7 @@ cd "C:\EDI sem 3\frontend"
 ---
 
 ## Prioritized Roadmap & Recommended Next Milestone
-1. **M09 (P1 Scheduling Extensions):** Proactive break/buffer reservation between long continuous work blocks, auto-task reflow on manual drop, and recurring tasks.
+1. **M09.2+ (P1 Scheduling Extensions):** Auto-task reflow on manual placement and recurring tasks.
 2. **M10 (P2–P3 Polish & Testing):** Dedicated Settings/wearable UI, React component/E2E tests (Playwright or Vitest+RTL), dead-code cleanup (`backend/frontend/index.html` review), and `README.md` refresh.
 
 ### M08 Acceptance Criteria
