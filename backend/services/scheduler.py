@@ -279,6 +279,169 @@ def get_free_contiguous_chunks(
     return [c for c in chunks if c[1] > c[0]]
 
 
+MIN_SESSION_DURATION = 30
+
+
+def _task_key(task: Any) -> tuple[str, int]:
+    return ("id", task.id) if getattr(task, "id", None) is not None else ("obj", id(task))
+
+
+def _consume_chunk_interval(
+    chunks: list[tuple[int, int]],
+    chunk_index: int,
+    alloc: int,
+) -> list[tuple[int, int]]:
+    c_start, c_end = chunks[chunk_index]
+    new_chunks = list(chunks)
+    if c_start + alloc < c_end:
+        new_chunks[chunk_index] = (c_start + alloc, c_end)
+    else:
+        del new_chunks[chunk_index]
+    return new_chunks
+
+
+def _allocate_in_chunks_sim(
+    task_duration: int,
+    chunks_by_date: dict[date, list[tuple[int, int]]],
+    candidate_dates: list[date],
+    min_session: int = MIN_SESSION_DURATION,
+) -> tuple[int, dict[date, list[tuple[int, int]]]]:
+    """Simulate allocating task_duration across candidate_dates using scheduler chunk rules."""
+    sim_chunks = {d: list(chunks) for d, chunks in chunks_by_date.items()}
+    remaining = task_duration
+
+    for d in candidate_dates:
+        if remaining <= 0:
+            break
+        day_chunks = sim_chunks.get(d, [])
+        idx = 0
+        while idx < len(day_chunks) and remaining > 0:
+            c_start, c_end = day_chunks[idx]
+            chunk_len = c_end - c_start
+            if chunk_len <= 0:
+                idx += 1
+                continue
+
+            if chunk_len >= remaining:
+                alloc = remaining
+            elif remaining > min_session and chunk_len >= min_session:
+                alloc = chunk_len
+                leftover = remaining - alloc
+                if 0 < leftover < min_session and (remaining - min_session) >= min_session:
+                    alloc = remaining - min_session
+                if alloc < min_session:
+                    idx += 1
+                    continue
+            else:
+                idx += 1
+                continue
+
+            if c_start + alloc < c_end:
+                day_chunks[idx] = (c_start + alloc, c_end)
+            else:
+                day_chunks.pop(idx)
+            remaining -= alloc
+
+    return task_duration - remaining, sim_chunks
+
+
+def _is_edf_set_feasible(
+    tasks_subset: list[Any],
+    chunks_by_date: dict[date, list[tuple[int, int]]],
+    horizon_dates: list[date],
+    planning_start: date,
+) -> bool:
+    """Return True iff every task in tasks_subset can be completely scheduled on/before its deadline."""
+    if not tasks_subset:
+        return True
+
+    sim_chunks = {d: list(chunks) for d, chunks in chunks_by_date.items()}
+    ordered = sorted(
+        tasks_subset,
+        key=lambda t: (
+            t.deadline,
+            t.duration < MIN_SESSION_DURATION,
+            -t.duration,
+            t.id if getattr(t, "id", None) is not None else 0,
+        ),
+    )
+
+    for task in ordered:
+        if task.deadline is None or task.deadline < planning_start:
+            return False
+        if task.deadline == planning_start:
+            feasible_d = [planning_start]
+        else:
+            feasible_d = [d for d in horizon_dates if d <= task.deadline]
+        allocated, sim_chunks = _allocate_in_chunks_sim(task.duration, sim_chunks, feasible_d)
+        if allocated < task.duration:
+            return False
+
+    return True
+
+
+def _usable_minutes_for_duration(
+    task_duration: int,
+    chunks_by_date: dict[date, list[tuple[int, int]]],
+    candidate_dates: list[date],
+    min_session: int = MIN_SESSION_DURATION,
+) -> int:
+    min_chunk = task_duration if task_duration <= min_session else min_session
+    return sum(
+        c_end - c_start
+        for d in candidate_dates
+        for c_start, c_end in chunks_by_date.get(d, [])
+        if (c_end - c_start) >= min_chunk
+    )
+
+
+def _compute_deadline_status_and_slack(
+    task: Any,
+    planning_start: date,
+    horizon_end: date,
+    scheduled_duration: int,
+    indiv_slack: int | None,
+    edf_slack: int | None,
+    is_manual: bool = False,
+) -> tuple[str, int | None]:
+    if task.deadline is None:
+        return "none", None
+    if task.deadline < planning_start:
+        return "missed", -task.duration
+    if task.deadline > horizon_end:
+        if scheduled_duration >= task.duration:
+            return "on_track", None
+        return "unknown", None
+
+    if is_manual:
+        slack = max(0, indiv_slack) if indiv_slack is not None else 0
+        return ("tight" if slack <= 15 else "on_track"), slack
+
+    if scheduled_duration >= task.duration:
+        if indiv_slack is not None and edf_slack is not None:
+            slack = min(indiv_slack, edf_slack)
+        elif edf_slack is not None:
+            slack = edf_slack
+        else:
+            slack = indiv_slack if indiv_slack is not None else 0
+        slack = max(0, slack)
+        return ("tight" if slack <= 15 else "on_track"), slack
+
+    # Partially scheduled or completely unscheduled for current/future in-horizon deadline
+    if indiv_slack is not None and edf_slack is not None:
+        slack = min(indiv_slack, edf_slack)
+    elif edf_slack is not None:
+        slack = edf_slack
+    elif indiv_slack is not None:
+        slack = indiv_slack
+    else:
+        slack = -(task.duration - scheduled_duration)
+    if slack >= 0:
+        slack = -(task.duration - scheduled_duration)
+
+    return "at_risk", slack
+
+
 def generate_schedule_payload(
     target_date_str: str | None = None,
     user_state: UserState | None = None,
@@ -320,20 +483,53 @@ def generate_schedule_payload(
 
     # If no availability windows exist at all in the system
     if not state.availability_windows:
-        unscheduled_tasks = [{
-            "task_id": task.id,
-            "task": task.name,
-            "difficulty": task.difficulty,
-            "importance": task.importance,
-            "duration": task.duration,
-            "total_duration": task.duration,
-            "session_index": 1,
-            "session_count": 1,
-            "deadline": str(task.deadline) if task.deadline else None,
-            "type": "unscheduled",
-            "reason": "No availability windows have been configured yet.",
-            "explanation": "No availability windows have been configured yet.",
-        } for task in active_tasks]
+        horizon_end = horizon_dates[-1]
+        unscheduled_tasks = []
+        deadline_warnings = []
+        for task in active_tasks:
+            indiv_slack = (
+                -task.duration
+                if task.deadline is not None and planning_start <= task.deadline <= horizon_end
+                else None
+            )
+            d_status, d_slack = _compute_deadline_status_and_slack(
+                task=task,
+                planning_start=planning_start,
+                horizon_end=horizon_end,
+                scheduled_duration=0,
+                indiv_slack=indiv_slack,
+                edf_slack=None,
+                is_manual=False,
+            )
+            entry = {
+                "task_id": task.id,
+                "task": task.name,
+                "difficulty": task.difficulty,
+                "importance": task.importance,
+                "duration": task.duration,
+                "total_duration": task.duration,
+                "session_index": 1,
+                "session_count": 1,
+                "deadline": str(task.deadline) if task.deadline else None,
+                "deadline_status": d_status,
+                "deadline_slack_minutes": d_slack,
+                "type": "unscheduled",
+                "reason": "No availability windows have been configured yet.",
+                "explanation": "No availability windows have been configured yet.",
+            }
+            unscheduled_tasks.append(entry)
+            if d_status in {"missed", "at_risk"}:
+                deadline_warnings.append({
+                    "task_id": task.id,
+                    "task": task.name,
+                    "deadline": str(task.deadline),
+                    "deadline_status": d_status,
+                    "required_minutes": task.duration,
+                    "scheduled_minutes": 0,
+                    "shortfall_minutes": task.duration,
+                    "deadline_slack_minutes": d_slack,
+                    "reason": "No availability windows have been configured yet.",
+                })
 
         days = []
         for d in horizon_dates:
@@ -388,6 +584,7 @@ def generate_schedule_payload(
             "days": days,
             "weekly_overview": weekly_overview,
             "unscheduled_tasks": unscheduled_tasks,
+            "deadline_warnings": deadline_warnings,
             "horizon_start": str(horizon_dates[0]),
             "horizon_end": str(horizon_dates[-1]),
             "message": "No availability windows have been configured yet. Add one or more free windows before generating a schedule.",
@@ -439,13 +636,22 @@ def generate_schedule_payload(
             "urgency": urgency,
         })
 
-    scored_tasks.sort(key=lambda item: item["score"], reverse=True)
+    scored_tasks.sort(
+        key=lambda item: (
+            -item["score"],
+            item["task"].deadline if item["task"].deadline is not None else date.max,
+            item["task"].id if item["task"].id is not None else 0,
+        )
+    )
 
+    horizon_end = horizon_dates[-1]
     day_reserved: dict[date, list[tuple[int, int]]] = {d: [] for d in horizon_dates}
     day_scheduled_tasks: dict[date, list[dict]] = {d: [] for d in horizon_dates}
     unscheduled_tasks: list[dict] = []
     unscheduled_by_date: dict[date, list[dict]] = {d: [] for d in horizon_dates}
     manually_placed_ids: set[int] = set()
+    manually_placed_keys: set[tuple[str, int]] = set()
+    manual_entries_by_key: dict[tuple[str, int], dict] = {}
 
     # Lock in manual placements that remain valid without conflicts
     for task_id, placement in list(state.manual_placements.items()):
@@ -484,7 +690,7 @@ def generate_schedule_payload(
             is_manual=True,
         )
 
-        day_scheduled_tasks[p_date].append({
+        entry = {
             "task_id": task.id,
             "task": task.name,
             "difficulty": task.difficulty,
@@ -494,6 +700,8 @@ def generate_schedule_payload(
             "session_index": 1,
             "session_count": 1,
             "deadline": str(task.deadline) if task.deadline else None,
+            "deadline_status": "none",
+            "deadline_slack_minutes": None,
             "start_time": p_start_str,
             "end_time": state.minutes_to_time(p_end),
             "date": str(p_date),
@@ -506,69 +714,264 @@ def generate_schedule_payload(
             "start_minute": p_start,
             "end_minute": p_end,
             "is_manual": True,
-        })
+        }
+        day_scheduled_tasks[p_date].append(entry)
         manually_placed_ids.add(task.id)
+        t_key = _task_key(task)
+        manually_placed_keys.add(t_key)
+        manual_entries_by_key[t_key] = entry
 
-    # Schedule remaining unplaced tasks
-    MIN_SESSION_DURATION = 30
+    # 1. Calculate actual available scheduling capacity for Days 1-7 after manual placements & hard constraints
+    initial_chunks_by_date: dict[date, list[tuple[int, int]]] = {
+        d: get_free_contiguous_chunks(d, day_reserved[d], cutoff, user_state=state)
+        for d in horizon_dates
+    }
+
+    # Update deadline status & slack for manually placed tasks
+    for t_key, entry in manual_entries_by_key.items():
+        task = next((t for t in active_tasks if _task_key(t) == t_key), None)
+        if task is None:
+            continue
+        indiv_slack: int | None = None
+        if task.deadline is not None and planning_start <= task.deadline <= horizon_end:
+            feas_d = [d for d in horizon_dates if d <= task.deadline]
+            indiv_slack = _usable_minutes_for_duration(task.duration, initial_chunks_by_date, feas_d)
+        d_status, d_slack = _compute_deadline_status_and_slack(
+            task=task,
+            planning_start=planning_start,
+            horizon_end=horizon_end,
+            scheduled_duration=task.duration,
+            indiv_slack=indiv_slack,
+            edf_slack=None,
+            is_manual=True,
+        )
+        entry["deadline_status"] = d_status
+        entry["deadline_slack_minutes"] = d_slack
+
+    # 2. Individual & cumulative Earliest-Deadline-First (EDF) feasibility checks
+    auto_scored = [
+        item for item in scored_tasks
+        if _task_key(item["task"]) not in manually_placed_keys
+    ]
+
+    indiv_slack_by_key: dict[tuple[str, int], int | None] = {}
+    for item in auto_scored:
+        task = item["task"]
+        t_key = _task_key(task)
+        if task.deadline is None or task.deadline > horizon_end:
+            indiv_slack_by_key[t_key] = None
+        elif task.deadline < planning_start:
+            indiv_slack_by_key[t_key] = -task.duration
+        else:
+            feas_d = [planning_start] if task.deadline == planning_start else [d for d in horizon_dates if d <= task.deadline]
+            indiv_alloc, _ = _allocate_in_chunks_sim(task.duration, initial_chunks_by_date, feas_d)
+            usable_cap = _usable_minutes_for_duration(task.duration, initial_chunks_by_date, feas_d)
+            if indiv_alloc < task.duration:
+                indiv_slack_by_key[t_key] = -(task.duration - indiv_alloc)
+            else:
+                indiv_slack_by_key[t_key] = max(0, usable_cap - task.duration)
+
+    # Build maximal jointly EDF-feasible protected deadline task set (in score-priority order)
+    in_horizon_deadline_scored = [
+        item for item in auto_scored
+        if item["task"].deadline is not None and planning_start <= item["task"].deadline <= horizon_end
+    ]
+    protected_tasks: list[Any] = []
+    protected_keys: set[tuple[str, int]] = set()
+    for item in in_horizon_deadline_scored:
+        candidate = item["task"]
+        c_key = _task_key(candidate)
+        if (indiv_slack_by_key.get(c_key) or 0) < 0:
+            continue
+        if _is_edf_set_feasible(protected_tasks + [candidate], initial_chunks_by_date, horizon_dates, planning_start):
+            protected_tasks.append(candidate)
+            protected_keys.add(c_key)
+
+    # Compute cumulative EDF slack per in-horizon deadline task
+    edf_slack_by_key: dict[tuple[str, int], int | None] = {}
+    for item in in_horizon_deadline_scored:
+        task = item["task"]
+        t_key = _task_key(task)
+        feas_d = [planning_start] if task.deadline == planning_start else [d for d in horizon_dates if d <= task.deadline]
+        up_to_deadline = [p for p in protected_tasks if p.deadline <= task.deadline]
+        sim_chunks = {d: list(chunks) for d, chunks in initial_chunks_by_date.items()}
+        for p in sorted(
+            up_to_deadline,
+            key=lambda x: (
+                x.deadline,
+                x.duration < MIN_SESSION_DURATION,
+                -x.duration,
+                x.id if getattr(x, "id", None) is not None else 0,
+            ),
+        ):
+            p_feas = [planning_start] if p.deadline == planning_start else [d for d in horizon_dates if d <= p.deadline]
+            _, sim_chunks = _allocate_in_chunks_sim(p.duration, sim_chunks, p_feas)
+        if t_key in protected_keys:
+            edf_slack_by_key[t_key] = _usable_minutes_for_duration(task.duration, sim_chunks, feas_d)
+        else:
+            alloc_left, _ = _allocate_in_chunks_sim(task.duration, sim_chunks, feas_d)
+            edf_slack_by_key[t_key] = -(task.duration - alloc_left)
+
+    # 3. Capacity-aware scheduling preserving score & weekday preference where feasible
+    current_chunks_by_date: dict[date, list[tuple[int, int]]] = {
+        d: list(chunks) for d, chunks in initial_chunks_by_date.items()
+    }
+    handled_keys: set[tuple[str, int]] = set(manually_placed_keys)
+    deadline_warnings: list[dict] = []
+    seen_warning_keys: set[tuple[str, int]] = set()
+
+    class _RemainderTask:
+        def __init__(self, task_id: int | None, duration: int, deadline: date) -> None:
+            self.id = task_id
+            self.duration = duration
+            self.deadline = deadline
+
+    def _is_commit_safe(
+        c_date: date,
+        c_idx: int,
+        alloc_mins: int,
+        cur_task: Any,
+        rem_after: int,
+        other_prot: list[Any],
+        cur_is_prot: bool,
+    ) -> bool:
+        if not other_prot and (not cur_is_prot or rem_after <= 0):
+            return True
+        test_chunks = {d: list(chunks) for d, chunks in current_chunks_by_date.items()}
+        test_chunks[c_date] = _consume_chunk_interval(test_chunks[c_date], c_idx, alloc_mins)
+        check_list = list(other_prot)
+        if cur_is_prot and rem_after > 0:
+            check_list.append(_RemainderTask(cur_task.id, rem_after, cur_task.deadline))
+        return _is_edf_set_feasible(check_list, test_chunks, horizon_dates, planning_start)
 
     for item in scored_tasks:
         task = item["task"]
-        if task.id in manually_placed_ids:
+        t_key = _task_key(task)
+        if t_key in manually_placed_keys:
             continue
 
-        # Soft weekday preference: partition feasible dates before deadline into weekdays then weekends
+        is_protected_task = t_key in protected_keys
+        other_protected = [
+            p for p in protected_tasks
+            if _task_key(p) != t_key and _task_key(p) not in handled_keys
+        ]
+
         feasible_dates = [d for d in horizon_dates if task.deadline is None or d <= task.deadline]
-        weekdays = [d for d in feasible_dates if d.weekday() < 5]
-        weekends = [d for d in feasible_dates if d.weekday() >= 5]
-        candidate_dates = weekdays + weekends
+        if task.deadline is not None and task.deadline < planning_start:
+            candidate_dates = []
+        elif task.deadline is not None and task.deadline == planning_start:
+            today_alloc, _ = _allocate_in_chunks_sim(task.duration, current_chunks_by_date, [planning_start])
+            candidate_dates = [planning_start] if today_alloc >= task.duration else []
+        else:
+            weekdays = [d for d in feasible_dates if d.weekday() < 5]
+            weekends = [d for d in feasible_dates if d.weekday() >= 5]
+            weekday_alloc, _ = _allocate_in_chunks_sim(task.duration, current_chunks_by_date, weekdays)
+            if weekday_alloc >= task.duration:
+                # Soft weekday preference when weekday capacity can hold the task
+                candidate_dates = weekdays + weekends
+            else:
+                # Chronological order when weekend slots are also required
+                candidate_dates = feasible_dates
 
         task_sessions: list[tuple[date, int, int, int]] = []
         remaining_duration = task.duration
 
-        # If deadline is today and today cannot hold the full task, respect strict deadline constraint:
-        if task.deadline is not None and task.deadline == planning_start:
-            today_capacity = sum(
-                (c[1] - c[0])
-                for c in get_free_contiguous_chunks(planning_start, day_reserved[planning_start], cutoff, user_state=state)
-            )
-            if today_capacity < task.duration:
-                # Cannot complete before today's deadline; leave unscheduled
-                candidate_dates = []
-
-        # Allocate feasible sessions across candidate dates
+        # Allocate feasible sessions across candidate dates with deadline-slot protection
         for candidate_date in candidate_dates:
             if remaining_duration <= 0:
                 break
 
-            chunks = get_free_contiguous_chunks(candidate_date, day_reserved[candidate_date], cutoff, user_state=state)
-            if not chunks:
-                continue
-
-            for c_start, c_end in chunks:
-                if remaining_duration <= 0:
-                    break
+            day_chunks = current_chunks_by_date[candidate_date]
+            chunk_idx = 0
+            while chunk_idx < len(day_chunks) and remaining_duration > 0:
+                c_start, c_end = day_chunks[chunk_idx]
                 chunk_len = c_end - c_start
                 if chunk_len <= 0:
+                    chunk_idx += 1
                     continue
 
                 if chunk_len >= remaining_duration:
                     alloc = remaining_duration
-                elif remaining_duration > 30 and chunk_len >= 30:
+                elif remaining_duration > MIN_SESSION_DURATION and chunk_len >= MIN_SESSION_DURATION:
                     alloc = chunk_len
                     leftover = remaining_duration - alloc
-                    if 0 < leftover < 30 and (remaining_duration - 30) >= 30:
-                        alloc = remaining_duration - 30
-                    if alloc < 30:
+                    if 0 < leftover < MIN_SESSION_DURATION and (remaining_duration - MIN_SESSION_DURATION) >= MIN_SESSION_DURATION:
+                        alloc = remaining_duration - MIN_SESSION_DURATION
+                    if alloc < MIN_SESSION_DURATION:
+                        chunk_idx += 1
                         continue
                 else:
+                    chunk_idx += 1
                     continue
+
+                if not _is_commit_safe(
+                    candidate_date,
+                    chunk_idx,
+                    alloc,
+                    task,
+                    remaining_duration - alloc,
+                    other_protected,
+                    is_protected_task,
+                ):
+                    # Try the largest valid split prefix (>= 30m) that preserves protected deadlines.
+                    # Feasibility is NOT guaranteed monotonic due to MIN_SESSION_DURATION fragmentation,
+                    # so scan downward from a sound capacity upper bound instead of binary searching.
+                    max_split = min(alloc - 1, remaining_duration - MIN_SESSION_DURATION)
+                    needed_in_chunk = 0
+                    for d_dl in {p.deadline for p in other_protected if p.deadline >= candidate_date}:
+                        demand_by_d = sum(p.duration for p in other_protected if p.deadline <= d_dl)
+                        other_raw_by_d = sum(
+                            e - s
+                            for d in horizon_dates
+                            if d <= d_dl
+                            for idx_c, (s, e) in enumerate(current_chunks_by_date[d])
+                            if not (d == candidate_date and idx_c == chunk_idx)
+                        )
+                        needed_in_chunk = max(needed_in_chunk, max(0, demand_by_d - other_raw_by_d))
+                    search_hi = min(max_split, chunk_len - needed_in_chunk)
+                    chosen_sub = 0
+                    for candidate_sub in range(search_hi, MIN_SESSION_DURATION - 1, -1):
+                        if _is_commit_safe(
+                            candidate_date,
+                            chunk_idx,
+                            candidate_sub,
+                            task,
+                            remaining_duration - candidate_sub,
+                            other_protected,
+                            is_protected_task,
+                        ):
+                            chosen_sub = candidate_sub
+                            break
+                    if chosen_sub < MIN_SESSION_DURATION:
+                        chunk_idx += 1
+                        continue
+                    alloc = chosen_sub
 
                 s_start = c_start
                 s_end = c_start + alloc
                 day_reserved[candidate_date].append((s_start, s_end))
+                current_chunks_by_date[candidate_date] = _consume_chunk_interval(day_chunks, chunk_idx, alloc)
+                day_chunks = current_chunks_by_date[candidate_date]
                 task_sessions.append((candidate_date, s_start, s_end, alloc))
                 remaining_duration -= alloc
+
+                if alloc < chunk_len:
+                    chunk_idx += 1
+
+        handled_keys.add(t_key)
+
+        # Ensure multi-day sessions are numbered in chronological order
+        task_sessions.sort(key=lambda s: (s[0], s[1]))
+        scheduled_total = task.duration - remaining_duration
+        d_status, d_slack = _compute_deadline_status_and_slack(
+            task=task,
+            planning_start=planning_start,
+            horizon_end=horizon_end,
+            scheduled_duration=scheduled_total,
+            indiv_slack=indiv_slack_by_key.get(t_key),
+            edf_slack=edf_slack_by_key.get(t_key),
+            is_manual=False,
+        )
 
         # Convert task_sessions to schedule entries
         total_sessions = len(task_sessions)
@@ -626,6 +1029,8 @@ def generate_schedule_payload(
                 "session_index": s_idx,
                 "session_count": total_sessions,
                 "deadline": str(task.deadline) if task.deadline else None,
+                "deadline_status": d_status,
+                "deadline_slack_minutes": d_slack,
                 "start_time": start_time_str,
                 "end_time": end_time_str,
                 "date": str(s_date),
@@ -641,6 +1046,7 @@ def generate_schedule_payload(
             })
 
         # Handle unplaced task or unplaced remainder
+        warning_reason = "Deadline capacity shortfall."
         if remaining_duration > 0:
             if task.deadline is not None and task.deadline < planning_start:
                 reason = f"Deadline {task.deadline} has already passed."
@@ -656,6 +1062,7 @@ def generate_schedule_payload(
                 target_day_for_unplaced = planning_start
 
             if total_sessions == 0:
+                warning_reason = reason
                 unplaced_entry = {
                     "task_id": task.id,
                     "task": task.name,
@@ -664,12 +1071,15 @@ def generate_schedule_payload(
                     "duration": task.duration,
                     "total_duration": task.duration,
                     "deadline": str(task.deadline) if task.deadline else None,
+                    "deadline_status": d_status,
+                    "deadline_slack_minutes": d_slack,
                     "type": "unscheduled",
                     "reason": reason,
                     "explanation": reason,
                 }
             else:
                 remainder_reason = f"Only {task.duration - remaining_duration} of {task.duration}m scheduled; {remaining_duration}m unscheduled due to limited capacity before deadline."
+                warning_reason = remainder_reason
                 unplaced_entry = {
                     "task_id": task.id,
                     "task": f"{task.name} (Remainder)",
@@ -681,12 +1091,28 @@ def generate_schedule_payload(
                     "scheduled_duration": task.duration - remaining_duration,
                     "unscheduled_duration": remaining_duration,
                     "deadline": str(task.deadline) if task.deadline else None,
+                    "deadline_status": d_status,
+                    "deadline_slack_minutes": d_slack,
                     "type": "unscheduled",
                     "reason": remainder_reason,
                     "explanation": remainder_reason,
                 }
             unscheduled_tasks.append(unplaced_entry)
             unscheduled_by_date[target_day_for_unplaced].append(unplaced_entry)
+
+        if d_status in {"missed", "at_risk"} and t_key not in seen_warning_keys:
+            seen_warning_keys.add(t_key)
+            deadline_warnings.append({
+                "task_id": task.id,
+                "task": task.name,
+                "deadline": str(task.deadline),
+                "deadline_status": d_status,
+                "required_minutes": task.duration,
+                "scheduled_minutes": scheduled_total,
+                "shortfall_minutes": remaining_duration,
+                "deadline_slack_minutes": d_slack,
+                "reason": warning_reason,
+            })
 
     # Build schedules with recovery breaks for each day
     days = []
@@ -789,6 +1215,7 @@ def generate_schedule_payload(
         "days": days,
         "weekly_overview": weekly_overview,
         "unscheduled_tasks": unscheduled_tasks,
+        "deadline_warnings": deadline_warnings,
         "horizon_start": str(horizon_dates[0]),
         "horizon_end": str(horizon_dates[-1]),
         "message": "Seven-day schedule generated from energy fit, task priority, and availability.",

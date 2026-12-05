@@ -1,0 +1,674 @@
+from datetime import date, timedelta
+from pathlib import Path
+import sys
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+import pytest
+from fastapi.testclient import TestClient
+
+from main import app
+from services import auth, db
+from services import state as state_module
+
+
+def _create_user_headers(test_db: Path, username: str) -> tuple[int, dict[str, str]]:
+    pwd_hash = auth.password_hash.hash("Password12345!")
+    user_id = db.create_user(
+        username=username,
+        email=f"{username}@example.com",
+        hashed_password=pwd_hash,
+        db_path=test_db,
+    )
+    token = auth.create_access_token(user_id=user_id, username=username, token_version=1)
+    return user_id, {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+def isolated_client(tmp_path: Path, monkeypatch):
+    test_db = tmp_path / "test_deadline_m07.db"
+    monkeypatch.setenv("DAYPLAN_DB_PATH", str(test_db))
+    state_module.set_active_db_path(test_db)
+    db.init_db(test_db)
+    client = TestClient(app)
+    try:
+        yield client, test_db
+    finally:
+        state_module.set_active_db_path(None)
+
+
+def _scheduled_items(payload: dict) -> list[dict]:
+    items = []
+    for day in payload["days"]:
+        for entry in day["schedule"]:
+            if entry.get("type") == "task":
+                items.append(entry)
+    return items
+
+
+def test_high_importance_undated_task_does_not_starve_deadline_task(isolated_client):
+    client, test_db = isolated_client
+    _, headers = _create_user_headers(test_db, "starve_user")
+
+    today = date.today()
+    d2 = today + timedelta(days=2)
+    d4 = today + timedelta(days=4)
+
+    # d0..d2 only has 60m on d2; d4 has 60m
+    client.post("/availability", json={"date": d2.isoformat(), "start_time": "09:00", "end_time": "10:00"}, headers=headers)
+    client.post("/availability", json={"date": d4.isoformat(), "start_time": "09:00", "end_time": "10:00"}, headers=headers)
+
+    # High-importance undated task (would naively outscore low-importance d2 task)
+    client.post("/energy", json={"level": 3}, headers=headers)
+    r_undated = client.post("/tasks", json={
+        "name": "High Imp Undated",
+        "difficulty": 3,
+        "duration": 60,
+        "importance": 5,
+    }, headers=headers)
+    undated_id = r_undated.json()["task"]["id"]
+
+    # Low-importance deadline-constrained task due d2
+    r_due = client.post("/tasks", json={
+        "name": "Critical Deadline Task",
+        "difficulty": 5,
+        "duration": 60,
+        "importance": 1,
+        "deadline": d2.isoformat(),
+    }, headers=headers)
+    due_id = r_due.json()["task"]["id"]
+
+    res = client.get("/schedule", headers=headers)
+    assert res.status_code == 200
+    payload = res.json()
+
+    scheduled = _scheduled_items(payload)
+    by_id = {item["task_id"]: item for item in scheduled}
+
+    assert due_id in by_id
+    assert undated_id in by_id
+    assert by_id[due_id]["date"] <= d2.isoformat()
+    assert by_id[undated_id]["date"] == d4.isoformat()
+    assert payload["unscheduled_tasks"] == []
+    assert payload["deadline_warnings"] == []
+    assert by_id[due_id]["deadline_status"] == "tight"
+    assert by_id[due_id]["deadline_slack_minutes"] == 0
+    assert by_id[undated_id]["deadline_status"] == "none"
+    assert by_id[undated_id]["deadline_slack_minutes"] is None
+
+
+def test_undated_task_trims_shared_chunk_to_protect_deadline_slot(isolated_client):
+    client, test_db = isolated_client
+    _, headers = _create_user_headers(test_db, "trim_user")
+
+    today = date.today()
+    tomorrow = today + timedelta(days=1)
+
+    # Today has one contiguous 120m chunk; tomorrow has 60m
+    client.post("/availability", json={"date": today.isoformat(), "start_time": "09:00", "end_time": "11:00"}, headers=headers)
+    client.post("/availability", json={"date": tomorrow.isoformat(), "start_time": "09:00", "end_time": "10:00"}, headers=headers)
+
+    r_undated = client.post("/tasks", json={
+        "name": "Long Undated Work",
+        "difficulty": 3,
+        "duration": 120,
+        "importance": 5,
+    }, headers=headers)
+    undated_id = r_undated.json()["task"]["id"]
+
+    r_due = client.post("/tasks", json={
+        "name": "Today Deadline Task",
+        "difficulty": 1,
+        "duration": 60,
+        "importance": 1,
+        "deadline": today.isoformat(),
+    }, headers=headers)
+    due_id = r_due.json()["task"]["id"]
+
+    res = client.get("/schedule", headers=headers)
+    assert res.status_code == 200
+    payload = res.json()
+    scheduled = _scheduled_items(payload)
+
+    due_mins = sum(item["duration"] for item in scheduled if item["task_id"] == due_id)
+    undated_mins = sum(item["duration"] for item in scheduled if item["task_id"] == undated_id)
+
+    assert due_mins == 60
+    assert undated_mins == 120
+    assert payload["unscheduled_tasks"] == []
+    assert payload["deadline_warnings"] == []
+
+
+def test_multiple_tasks_competing_for_same_deadline_capacity(isolated_client):
+    client, test_db = isolated_client
+    _, headers = _create_user_headers(test_db, "compete_user")
+
+    today = date.today()
+    d2 = today + timedelta(days=2)
+
+    # Exact 120m available before d2
+    client.post("/availability", json={"date": d2.isoformat(), "start_time": "09:00", "end_time": "11:00"}, headers=headers)
+
+    r1 = client.post("/tasks", json={
+        "name": "Deadline Alpha",
+        "difficulty": 3,
+        "duration": 60,
+        "importance": 5,
+        "deadline": d2.isoformat(),
+    }, headers=headers)
+    r2 = client.post("/tasks", json={
+        "name": "Deadline Beta",
+        "difficulty": 3,
+        "duration": 60,
+        "importance": 4,
+        "deadline": d2.isoformat(),
+    }, headers=headers)
+
+    # Exact fit: both scheduled, tight slack=0, no warnings
+    res_fit = client.get("/schedule", headers=headers)
+    assert res_fit.status_code == 200
+    p_fit = res_fit.json()
+    assert len(_scheduled_items(p_fit)) == 2
+    assert p_fit["unscheduled_tasks"] == []
+    assert p_fit["deadline_warnings"] == []
+    for item in _scheduled_items(p_fit):
+        assert item["deadline_status"] == "tight"
+        assert item["deadline_slack_minutes"] == 0
+
+    # Add a third 60m task competing for the same d2 deadline -> infeasible overload
+    r3 = client.post("/tasks", json={
+        "name": "Deadline Gamma",
+        "difficulty": 3,
+        "duration": 60,
+        "importance": 1,
+        "deadline": d2.isoformat(),
+    }, headers=headers)
+    gamma_id = r3.json()["task"]["id"]
+
+    res_over = client.get("/schedule", headers=headers)
+    assert res_over.status_code == 200
+    p_over = res_over.json()
+
+    assert len(p_over["unscheduled_tasks"]) == 1
+    unsched = p_over["unscheduled_tasks"][0]
+    assert unsched["task_id"] == gamma_id
+    assert unsched["deadline_status"] == "at_risk"
+    assert unsched["deadline_slack_minutes"] == -60
+
+    assert len(p_over["deadline_warnings"]) == 1
+    warn = p_over["deadline_warnings"][0]
+    assert warn["task_id"] == gamma_id
+    assert warn["deadline_status"] == "at_risk"
+    assert warn["shortfall_minutes"] == 60
+
+
+def test_feasible_vs_infeasible_multi_day_deadlines_and_edf_protection(isolated_client):
+    client, test_db = isolated_client
+    _, headers = _create_user_headers(test_db, "edf_user")
+
+    today = date.today()
+    d1 = today + timedelta(days=1)
+    d3 = today + timedelta(days=3)
+
+    # d1 has 60m, d3 has 90m
+    client.post("/availability", json={"date": d1.isoformat(), "start_time": "09:00", "end_time": "10:00"}, headers=headers)
+    client.post("/availability", json={"date": d3.isoformat(), "start_time": "09:00", "end_time": "10:30"}, headers=headers)
+
+    # Higher-importance task due d3 (60m), lower-importance task due d1 (60m)
+    r_d3 = client.post("/tasks", json={
+        "name": "Later High Imp",
+        "difficulty": 3,
+        "duration": 60,
+        "importance": 5,
+        "deadline": d3.isoformat(),
+    }, headers=headers)
+    r_d1 = client.post("/tasks", json={
+        "name": "Earlier Low Imp",
+        "difficulty": 3,
+        "duration": 60,
+        "importance": 1,
+        "deadline": d1.isoformat(),
+    }, headers=headers)
+
+    d3_id = r_d3.json()["task"]["id"]
+    d1_id = r_d1.json()["task"]["id"]
+
+    res = client.get("/schedule", headers=headers)
+    assert res.status_code == 200
+    payload = res.json()
+    by_id = {item["task_id"]: item for item in _scheduled_items(payload)}
+
+    assert by_id[d1_id]["date"] == d1.isoformat()
+    assert by_id[d3_id]["date"] == d3.isoformat()
+    assert by_id[d1_id]["deadline_status"] == "tight"
+    assert by_id[d3_id]["deadline_status"] == "on_track"
+    assert by_id[d3_id]["deadline_slack_minutes"] == 30
+    assert payload["deadline_warnings"] == []
+
+
+def test_manual_placement_reduces_capacity_for_deadline_tasks(isolated_client):
+    client, test_db = isolated_client
+    _, headers = _create_user_headers(test_db, "manual_cap_user")
+
+    today = date.today()
+    d1 = today + timedelta(days=1)
+
+    # 120m available on d1
+    client.post("/availability", json={"date": d1.isoformat(), "start_time": "09:00", "end_time": "11:00"}, headers=headers)
+
+    r_manual = client.post("/tasks", json={
+        "name": "Pinned Meeting Prep",
+        "difficulty": 2,
+        "duration": 90,
+        "importance": 3,
+        "deadline": d1.isoformat(),
+    }, headers=headers)
+    manual_id = r_manual.json()["task"]["id"]
+
+    pin_res = client.post(f"/tasks/{manual_id}/reschedule", json={
+        "date": d1.isoformat(),
+        "start_time": "09:00",
+    }, headers=headers)
+    assert pin_res.status_code == 200
+
+    # Auto task needing 60m before d1 only has 30m left after manual lock-in
+    r_auto = client.post("/tasks", json={
+        "name": "Blocked Auto Task",
+        "difficulty": 3,
+        "duration": 60,
+        "importance": 5,
+        "deadline": d1.isoformat(),
+    }, headers=headers)
+    auto_id = r_auto.json()["task"]["id"]
+
+    res = client.get("/schedule", headers=headers)
+    assert res.status_code == 200
+    payload = res.json()
+    scheduled = _scheduled_items(payload)
+
+    manual_entry = next(i for i in scheduled if i["task_id"] == manual_id)
+    assert manual_entry["is_manual"] is True
+    assert manual_entry["deadline_status"] == "on_track"
+    assert manual_entry["deadline_slack_minutes"] == 30
+
+    auto_sched = [i for i in scheduled if i["task_id"] == auto_id]
+    assert sum(i["duration"] for i in auto_sched) == 30
+
+    assert len(payload["unscheduled_tasks"]) == 1
+    rem = payload["unscheduled_tasks"][0]
+    assert rem["task_id"] == auto_id
+    assert rem["duration"] == 30
+    assert rem["deadline_status"] == "at_risk"
+    assert rem["deadline_slack_minutes"] == -30
+
+    assert len(payload["deadline_warnings"]) == 1
+    assert payload["deadline_warnings"][0]["task_id"] == auto_id
+    assert payload["deadline_warnings"][0]["shortfall_minutes"] == 30
+
+
+def test_past_deadlines_and_isolation_from_valid_tasks(isolated_client):
+    client, test_db = isolated_client
+    _, headers = _create_user_headers(test_db, "overdue_user")
+
+    today = date.today()
+    yesterday = today - timedelta(days=1)
+
+    client.post("/availability", json={"date": today.isoformat(), "start_time": "09:00", "end_time": "10:00"}, headers=headers)
+
+    r_old = client.post("/tasks", json={
+        "name": "Overdue Task",
+        "difficulty": 3,
+        "duration": 60,
+        "importance": 5,
+        "deadline": yesterday.isoformat(),
+    }, headers=headers)
+    old_id = r_old.json()["task"]["id"]
+
+    r_ok = client.post("/tasks", json={
+        "name": "Due Today Task",
+        "difficulty": 3,
+        "duration": 60,
+        "importance": 2,
+        "deadline": today.isoformat(),
+    }, headers=headers)
+    ok_id = r_ok.json()["task"]["id"]
+
+    res = client.get("/schedule", headers=headers)
+    assert res.status_code == 200
+    payload = res.json()
+
+    scheduled = _scheduled_items(payload)
+    assert len(scheduled) == 1
+    assert scheduled[0]["task_id"] == ok_id
+    assert scheduled[0]["deadline_status"] == "tight"
+
+    assert len(payload["unscheduled_tasks"]) == 1
+    old_unsched = payload["unscheduled_tasks"][0]
+    assert old_unsched["task_id"] == old_id
+    assert "already passed" in old_unsched["reason"].lower()
+    assert old_unsched["deadline_status"] == "missed"
+    assert old_unsched["deadline_slack_minutes"] == -60
+
+    assert len(payload["deadline_warnings"]) == 1
+    assert payload["deadline_warnings"][0]["task_id"] == old_id
+
+
+def test_deadlines_beyond_horizon_make_no_unsupported_feasibility_claims(isolated_client):
+    client, test_db = isolated_client
+    _, headers = _create_user_headers(test_db, "beyond_user")
+
+    today = date.today()
+    far_deadline = today + timedelta(days=14)
+
+    # Only 60m in entire 7-day horizon
+    client.post("/availability", json={"date": today.isoformat(), "start_time": "09:00", "end_time": "10:00"}, headers=headers)
+
+    # Task 1 fits inside horizon; Task 2 does not fit in horizon
+    r1 = client.post("/tasks", json={
+        "name": "Far Deadline Fits Horizon",
+        "difficulty": 3,
+        "duration": 60,
+        "importance": 5,
+        "deadline": far_deadline.isoformat(),
+    }, headers=headers)
+    r2 = client.post("/tasks", json={
+        "name": "Far Deadline Unplaced In Horizon",
+        "difficulty": 3,
+        "duration": 60,
+        "importance": 2,
+        "deadline": far_deadline.isoformat(),
+    }, headers=headers)
+
+    t1_id = r1.json()["task"]["id"]
+    t2_id = r2.json()["task"]["id"]
+
+    res = client.get("/schedule", headers=headers)
+    assert res.status_code == 200
+    payload = res.json()
+
+    sched_item = next(i for i in _scheduled_items(payload) if i["task_id"] == t1_id)
+    assert sched_item["deadline_status"] == "on_track"
+    assert sched_item["deadline_slack_minutes"] is None
+
+    unsched_item = next(i for i in payload["unscheduled_tasks"] if i["task_id"] == t2_id)
+    assert unsched_item["deadline_status"] == "unknown"
+    assert unsched_item["deadline_slack_minutes"] is None
+
+    # Must NOT emit a false deadline warning for deadlines beyond the 7-day horizon
+    assert payload["deadline_warnings"] == []
+
+
+def test_zero_availability_deadline_metadata_and_warnings(isolated_client):
+    client, test_db = isolated_client
+    _, headers = _create_user_headers(test_db, "zero_avail_user")
+
+    today = date.today()
+    d2 = today + timedelta(days=2)
+    yesterday = today - timedelta(days=1)
+    far_future = today + timedelta(days=12)
+
+    client.post("/tasks", json={"name": "No Deadline", "difficulty": 2, "duration": 30, "importance": 3}, headers=headers)
+    client.post("/tasks", json={"name": "In Horizon", "difficulty": 3, "duration": 45, "importance": 4, "deadline": d2.isoformat()}, headers=headers)
+    client.post("/tasks", json={"name": "Overdue", "difficulty": 3, "duration": 60, "importance": 5, "deadline": yesterday.isoformat()}, headers=headers)
+    client.post("/tasks", json={"name": "Beyond Horizon", "difficulty": 3, "duration": 60, "importance": 4, "deadline": far_future.isoformat()}, headers=headers)
+
+    res = client.get("/schedule", headers=headers)
+    assert res.status_code == 200
+    payload = res.json()
+
+    by_name = {item["task"]: item for item in payload["unscheduled_tasks"]}
+    assert by_name["No Deadline"]["deadline_status"] == "none"
+    assert by_name["No Deadline"]["deadline_slack_minutes"] is None
+
+    assert by_name["In Horizon"]["deadline_status"] == "at_risk"
+    assert by_name["In Horizon"]["deadline_slack_minutes"] == -45
+
+    assert by_name["Overdue"]["deadline_status"] == "missed"
+    assert by_name["Overdue"]["deadline_slack_minutes"] == -60
+
+    assert by_name["Beyond Horizon"]["deadline_status"] == "unknown"
+    assert by_name["Beyond Horizon"]["deadline_slack_minutes"] is None
+
+    warn_names = {w["task"] for w in payload["deadline_warnings"]}
+    assert warn_names == {"In Horizon", "Overdue"}
+
+
+def test_partial_allocation_reports_at_risk_status_and_warning(isolated_client):
+    client, test_db = isolated_client
+    _, headers = _create_user_headers(test_db, "partial_user")
+
+    today = date.today()
+    d1 = today + timedelta(days=1)
+    d2 = today + timedelta(days=2)
+
+    client.post("/availability", json={"date": d1.isoformat(), "start_time": "09:00", "end_time": "10:00"}, headers=headers)
+    client.post("/availability", json={"date": d2.isoformat(), "start_time": "09:00", "end_time": "10:30"}, headers=headers)
+
+    r_task = client.post("/tasks", json={
+        "name": "Big Report",
+        "difficulty": 4,
+        "duration": 210,
+        "importance": 5,
+        "deadline": d2.isoformat(),
+    }, headers=headers)
+    task_id = r_task.json()["task"]["id"]
+
+    res = client.get("/schedule", headers=headers)
+    assert res.status_code == 200
+    payload = res.json()
+
+    parts = [i for i in _scheduled_items(payload) if i["task_id"] == task_id]
+    assert sum(p["duration"] for p in parts) == 150
+    assert all(p["deadline_status"] == "at_risk" for p in parts)
+    assert all(p["deadline_slack_minutes"] == -60 for p in parts)
+
+    assert len(payload["unscheduled_tasks"]) == 1
+    rem = payload["unscheduled_tasks"][0]
+    assert rem["duration"] == 60
+    assert rem["deadline_status"] == "at_risk"
+    assert rem["deadline_slack_minutes"] == -60
+
+    assert len(payload["deadline_warnings"]) == 1
+    warn = payload["deadline_warnings"][0]
+    assert warn["required_minutes"] == 210
+    assert warn["scheduled_minutes"] == 150
+    assert warn["shortfall_minutes"] == 60
+
+
+def test_weekday_preference_does_not_cause_avoidable_deadline_miss(isolated_client):
+    client, test_db = isolated_client
+    _, headers = _create_user_headers(test_db, "weekday_miss_user")
+
+    today = date.today()
+    horizon = [today + timedelta(days=i) for i in range(7)]
+
+    # Find a weekend day followed by two consecutive weekdays within the 7-day horizon
+    weekend_day = None
+    first_weekday = None
+    second_weekday = None
+    for idx, d in enumerate(horizon):
+        if d.weekday() >= 5:
+            later_weekdays = [x for x in horizon[idx + 1:] if x.weekday() < 5]
+            if len(later_weekdays) >= 2:
+                weekend_day = d
+                first_weekday = later_weekdays[0]
+                second_weekday = later_weekdays[1]
+                break
+
+    assert weekend_day is not None and first_weekday is not None and second_weekday is not None
+
+    # Provide 60m on weekend_day, 60m on first_weekday, 60m on second_weekday
+    client.post("/availability", json={"date": weekend_day.isoformat(), "start_time": "09:00", "end_time": "10:00"}, headers=headers)
+    client.post("/availability", json={"date": first_weekday.isoformat(), "start_time": "09:00", "end_time": "10:00"}, headers=headers)
+    client.post("/availability", json={"date": second_weekday.isoformat(), "start_time": "09:00", "end_time": "10:00"}, headers=headers)
+
+    # High-importance undated task (prefers weekdays: first_weekday, second_weekday)
+    r_undated = client.post("/tasks", json={
+        "name": "Weekday Preferring Undated",
+        "difficulty": 3,
+        "duration": 60,
+        "importance": 5,
+    }, headers=headers)
+    undated_id = r_undated.json()["task"]["id"]
+
+    # Low-importance 120m task due first_weekday (must use weekend_day + first_weekday)
+    r_due = client.post("/tasks", json={
+        "name": "Weekend+Monday Deadline Task",
+        "difficulty": 3,
+        "duration": 120,
+        "importance": 1,
+        "deadline": first_weekday.isoformat(),
+    }, headers=headers)
+    due_id = r_due.json()["task"]["id"]
+
+    res = client.get("/schedule", headers=headers)
+    assert res.status_code == 200
+    payload = res.json()
+
+    scheduled = _scheduled_items(payload)
+    due_parts = sorted([i for i in scheduled if i["task_id"] == due_id], key=lambda x: x["session_index"])
+    undated_parts = [i for i in scheduled if i["task_id"] == undated_id]
+
+    assert len(due_parts) == 2
+    assert due_parts[0]["date"] == weekend_day.isoformat()
+    assert due_parts[1]["date"] == first_weekday.isoformat()
+    assert due_parts[0]["task"].endswith("(Part 1)")
+    assert due_parts[1]["task"].endswith("(Part 2)")
+
+    assert len(undated_parts) == 1
+    assert undated_parts[0]["date"] == second_weekday.isoformat()
+    assert payload["unscheduled_tasks"] == []
+    assert payload["deadline_warnings"] == []
+
+
+def test_preserves_energy_and_importance_ordering_when_slack_exists(isolated_client):
+    client, test_db = isolated_client
+    _, headers = _create_user_headers(test_db, "preserve_order_user")
+
+    today = date.today()
+    d3 = today + timedelta(days=3)
+
+    # Ample capacity on today: 09:00 - 12:00 (180m)
+    client.post("/availability", json={"date": today.isoformat(), "start_time": "09:00", "end_time": "12:00"}, headers=headers)
+    client.post("/energy", json={"level": 5}, headers=headers)
+
+    # Both tasks easily fit before d3 with 60m spare slack
+    r_high = client.post("/tasks", json={
+        "name": "High Importance High Fit",
+        "difficulty": 5,
+        "duration": 60,
+        "importance": 5,
+        "deadline": d3.isoformat(),
+    }, headers=headers)
+    r_low = client.post("/tasks", json={
+        "name": "Low Importance Low Fit",
+        "difficulty": 1,
+        "duration": 60,
+        "importance": 1,
+        "deadline": d3.isoformat(),
+    }, headers=headers)
+
+    high_id = r_high.json()["task"]["id"]
+    low_id = r_low.json()["task"]["id"]
+
+    res = client.get("/schedule", headers=headers)
+    assert res.status_code == 200
+    payload = res.json()
+
+    today_tasks = [t for t in payload["schedule"] if t.get("type") == "task"]
+    assert [t["task_id"] for t in today_tasks] == [high_id, low_id]
+    assert today_tasks[0]["start_time"] == "09:00"
+    assert today_tasks[1]["start_time"] == "10:00"
+    assert all(t["deadline_status"] == "on_track" for t in today_tasks)
+    assert all(t["deadline_slack_minutes"] == 60 for t in today_tasks)
+    assert payload["deadline_warnings"] == []
+
+
+def test_non_monotonic_chunk_splitting_protects_both_deadlines(isolated_client):
+    """Regression test: x=30m on d0 is unsafe (leaves unusable 25m fragment), while x=45..55m is safe."""
+    client, test_db = isolated_client
+    _, headers = _create_user_headers(test_db, "non_mono_user")
+
+    today = date.today()
+    d1 = today + timedelta(days=1)
+
+    # d0 has 100m (09:00-10:40), d1 has 60m (09:00-10:00)
+    client.post("/availability", json={"date": today.isoformat(), "start_time": "09:00", "end_time": "10:40"}, headers=headers)
+    client.post("/availability", json={"date": d1.isoformat(), "start_time": "09:00", "end_time": "10:00"}, headers=headers)
+
+    # High-importance 105m task due d1 + lower-importance 45m task due today.
+    # If U took 30m on d0, P(45m) would leave 25m (<30m unusable) and U's 75m remainder would exceed d1(60m).
+    # Taking 45..55m on d0 allows both U (on d0+d1) and P (on d0) to meet their deadlines.
+    r_u = client.post("/tasks", json={
+        "name": "Long Protected Task",
+        "difficulty": 3,
+        "duration": 105,
+        "importance": 5,
+        "deadline": d1.isoformat(),
+    }, headers=headers)
+    r_p = client.post("/tasks", json={
+        "name": "Short Today Task",
+        "difficulty": 3,
+        "duration": 45,
+        "importance": 1,
+        "deadline": today.isoformat(),
+    }, headers=headers)
+
+    u_id = r_u.json()["task"]["id"]
+    p_id = r_p.json()["task"]["id"]
+
+    res = client.get("/schedule", headers=headers)
+    assert res.status_code == 200
+    payload = res.json()
+
+    scheduled = _scheduled_items(payload)
+    u_mins = sum(i["duration"] for i in scheduled if i["task_id"] == u_id)
+    p_mins = sum(i["duration"] for i in scheduled if i["task_id"] == p_id)
+
+    assert u_mins == 105
+    assert p_mins == 45
+    assert payload["unscheduled_tasks"] == []
+    assert payload["deadline_warnings"] == []
+
+
+def test_split_session_deadline_warning_is_not_duplicated(isolated_client):
+    client, test_db = isolated_client
+    _, headers = _create_user_headers(test_db, "split_warn_user")
+
+    today = date.today()
+    d1 = today + timedelta(days=1)
+    d2 = today + timedelta(days=2)
+
+    # Three 45m windows across d0, d1, d2 (135m total) for a 210m task due d2 -> 3 sessions + 75m remainder
+    client.post("/availability", json={"date": today.isoformat(), "start_time": "09:00", "end_time": "09:45"}, headers=headers)
+    client.post("/availability", json={"date": d1.isoformat(), "start_time": "09:00", "end_time": "09:45"}, headers=headers)
+    client.post("/availability", json={"date": d2.isoformat(), "start_time": "09:00", "end_time": "09:45"}, headers=headers)
+
+    r_task = client.post("/tasks", json={
+        "name": "Three Part Project",
+        "difficulty": 4,
+        "duration": 210,
+        "importance": 5,
+        "deadline": d2.isoformat(),
+    }, headers=headers)
+    task_id = r_task.json()["task"]["id"]
+
+    res = client.get("/schedule", headers=headers)
+    assert res.status_code == 200
+    payload = res.json()
+
+    parts = [i for i in _scheduled_items(payload) if i["task_id"] == task_id]
+    assert len(parts) == 3
+    assert sum(p["duration"] for p in parts) == 135
+    assert all(p["deadline_status"] == "at_risk" for p in parts)
+
+    assert len(payload["deadline_warnings"]) == 1
+    warn = payload["deadline_warnings"][0]
+    assert warn["task_id"] == task_id
+    assert warn["deadline_status"] == "at_risk"
+    assert warn["required_minutes"] == 210
+    assert warn["scheduled_minutes"] == 135
+    assert warn["shortfall_minutes"] == 75
+    assert warn["deadline_slack_minutes"] == -75
