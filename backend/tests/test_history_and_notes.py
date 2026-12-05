@@ -223,6 +223,37 @@ def test_history_30_day_boundary_and_sorting(isolated_client):
     assert history[0]["importance"] == 4
 
 
+def test_history_includes_utc_completion_at_local_30_day_boundary(isolated_client, monkeypatch):
+    _, test_db = isolated_client
+    user_id, _ = create_test_user(test_db, "local_boundary_user", "local_boundary@example.com")
+    completed_at = datetime(2026, 12, 5, 18, 45, tzinfo=timezone.utc).isoformat()
+    local_completion_date = datetime.fromisoformat(completed_at).astimezone().date()
+    fixed_today = local_completion_date + timedelta(days=29)
+
+    class FixedDate(date):
+        @classmethod
+        def today(cls):
+            return cls(fixed_today.year, fixed_today.month, fixed_today.day)
+
+    db.add_task(
+        Task(
+            name="Local Boundary Completion",
+            difficulty=3,
+            duration=30,
+            importance=3,
+            completed=True,
+            completed_at=completed_at,
+        ),
+        user_id=user_id,
+        db_path=test_db,
+    )
+    monkeypatch.setattr(db, "date", FixedDate)
+
+    history = db.get_task_history(user_id=user_id, days=30, db_path=test_db)
+
+    assert [task.name for task in history] == ["Local Boundary Completion"]
+
+
 def test_history_user_isolation(isolated_client):
     client, test_db = isolated_client
 

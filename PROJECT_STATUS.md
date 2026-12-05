@@ -1,6 +1,6 @@
 # PROJECT_STATUS.md — DayPlan (Chronos)
 
-**Overall Status:** **M00–M08.2 completed** (including M08.1 UI stabilization and M08.2 same-day elapsed-time protection). M08.1 browser verification confirmed the calendar, deadline warnings, Insights ML states, and 375px layout. The Feedback `IndexSizeError` was not reproduced. M08.2 adds a local-clock scheduler cutoff rounded up to 15-minute boundaries; all 173 backend tests pass.
+**Overall Status:** M00–M08 implementation is complete, including M08.1 UI stabilization, M08.2 same-day elapsed-time protection, and M08.3 circadian slot matching. M08.1 browser verification confirmed the calendar, deadline warnings, Insights ML states, and 375px layout. The Feedback `IndexSizeError` was not reproduced. History filtering now uses local dates for timezone-aware completion timestamps; scheduler tests use a consistent fixed local date and clock. The full backend suite passes.
 
 ---
 
@@ -30,6 +30,9 @@
 - **M08.2 (Same-Day Elapsed-Time Guard):**
   - Automatic scheduling and today capacity now begin at local current time rounded upward to the next 15-minute boundary. The same clipped chunks drive deadline feasibility/slack and allocation; future dates are unchanged.
   - Existing manual placements (including earlier same-day placements) and completed tasks remain preserved. A private local-clock seam supports deterministic tests.
+- **M08.3 (Circadian Slot Matching):**
+  - Reuses the existing fixed circadian energy profile and energy-fit score to prefer compatible start hours for tasks that fit within one available contiguous interval.
+  - Circadian ranking is a soft, deterministic preference. Deadline-protection checks apply to preferred placements; if no preferred full placement is safe or circadian data is unavailable, the existing chronological allocator remains the fallback. Split-session numbering remains chronological.
 
 ---
 
@@ -77,13 +80,19 @@ cd "C:\EDI sem 3\frontend"
 .\node_modules\.bin\vite.cmd
 ```
 
-### Final Verification Counts (M08.2 Checkpoint)
-- **Backend (`pytest -q`):** **173 passed, 0 failed** (3 existing `slowapi` deprecation warnings, `51.61s`).
+### Final Verification Counts (M08 Checkpoint)
+- **Backend (`pytest -q`):** **179 passed, 0 failed** (3 existing `slowapi` deprecation warnings).
 - **Frontend (`node --test`):** **97 passed, 0 failed** (M08.1).
 - **Linter (`oxlint`):** **0 warnings, 0 errors** (23 files, 104 rules).
 - **Production Build (`vite build`):** **Passed** (M08.1).
 - **M08.1 Browser Verification:** One focused session completed; no browser/page errors in exercised flows. The Feedback `IndexSizeError` remains unreproduced and unresolved.
 - **M08.2 Targeted Tests:** `tests/test_deadline_scheduling.py` **19 passed**; `test_api.py` and `tests/test_pass1_fixes.py` **146 passed**.
+- **M08.3 Targeted Tests:** `tests/test_deadline_scheduling.py` **24 passed**.
+- **M08.3 Targeted + Manual-Placement Regression Tests:** **26 passed**.
+- **Date/Clock Fixture Root Cause:** `test_api.py` used the real calendar date in API fixtures while scheduler time was separately frozen. On Sundays, existing weekday preference correctly chose a weekday before weekend capacity, contradicting Saturday-dependent expectations. The fixture now freezes test, scheduler, availability, readiness, and state dates/clocks consistently to Saturday 2026-12-05 at 08:00 local; production scheduling behavior is unchanged.
+- **History Timezone Root Cause:** UTC completion timestamps were compared by their raw UTC date to a local-date cutoff, excluding a completion at the inclusive boundary near local midnight. Aware timestamps are now converted to local dates before filtering; naive timestamps retain their prior handling.
+- **History Boundary Tests:** `test_history_30_day_boundary_and_sorting` and the deterministic UTC/local-boundary regression both pass.
+- **Affected Scheduler/History Tests:** **13 passed**.
 
 ---
 
@@ -96,7 +105,7 @@ cd "C:\EDI sem 3\frontend"
 1. **No Proactive Break Reservation:** Breaks are inserted post-hoc only when a `>= 30m` gap already exists between placed tasks; back-to-back auto tasks do not reserve buffer/break time.
 2. **Greedy `protected_tasks` Admission:** Under overloaded in-horizon deadlines, `protected_tasks` admits tasks greedily in `-score` order rather than maximizing completed task count or total weighted value.
 3. **No Global Optimization:** Uses score-ordered forward allocation with an EDF feasibility guard rather than an exact ILP/CP-SAT global solver.
-4. **No Circadian Slot Matching:** `UserState.circadian_energy()` uses `datetime.now().hour` instead of scoring candidate slot start hours against circadian curves; deferred from M08.2.
+4. **Fixed Circadian Profile:** Slot matching uses the existing fixed hourly profile and is not personalized from biological measurements or learned predictions.
 5. **No Auto-Task Reflow on Manual Drop:** Manual placements lock a slot and reject overlaps via 400/409 rather than reflowing displaced auto tasks around the manual block.
 6. **No Recurring Tasks:** Only recurring busy rules are supported; tasks themselves do not recur.
 
@@ -108,13 +117,11 @@ cd "C:\EDI sem 3\frontend"
 ---
 
 ## Prioritized Roadmap & Recommended Next Milestone
-1. **M08.3 (Deferred — Circadian Slot Matching):**
-   - Score candidate slot hours against circadian energy curves without violating deadline/EDF constraints.
-2. **M09 (P1 Scheduling Extensions):** Proactive break/buffer reservation between long continuous work blocks, auto-task reflow on manual drop, and recurring tasks.
-3. **M10 (P2–P3 Polish & Testing):** Dedicated Settings/wearable UI, React component/E2E tests (Playwright or Vitest+RTL), dead-code cleanup (`backend/frontend/index.html` review), and `README.md` refresh.
+1. **M09 (P1 Scheduling Extensions):** Proactive break/buffer reservation between long continuous work blocks, auto-task reflow on manual drop, and recurring tasks.
+2. **M10 (P2–P3 Polish & Testing):** Dedicated Settings/wearable UI, React component/E2E tests (Playwright or Vitest+RTL), dead-code cleanup (`backend/frontend/index.html` review), and `README.md` refresh.
 
 ### M08 Acceptance Criteria
 - M08.1 browser verification covers deadline warnings, Insights ML states, Calendar alignment, logout, and 375px layout; the reported Feedback exception remains unreproduced.
 - M08.2 auto-scheduling never uses elapsed same-day clock time; current local time is rounded up to 15 minutes. Manual placements and future-day scheduling remain unchanged.
-- Circadian matching is deferred to M08.3 and was not implemented as part of M08.2.
-- Full backend test suite and `git diff --check` are run for M08.2; frontend tests, lint, and build were verified for M08.1.
+- M08.3 prefers compatible hours from the existing deterministic circadian profile, without overriding deadlines or feasibility; unavailable data preserves chronological fallback.
+- Full backend verification and `git diff --check` pass. The Feedback `IndexSizeError` remains unreproduced; the circadian profile remains a fixed heuristic rather than a personalized biological measurement. Frontend tests, lint, and build were verified for M08.1.

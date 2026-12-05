@@ -992,7 +992,11 @@ def get_task_history(
                 continue
             try:
                 comp_dt = datetime.fromisoformat(comp_at_str)
-                comp_date = comp_dt.date()
+                comp_date = (
+                    comp_dt.astimezone().date()
+                    if comp_dt.tzinfo is not None
+                    else comp_dt.date()
+                )
             except ValueError:
                 continue
 
