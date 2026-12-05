@@ -1,11 +1,14 @@
 import React from 'react'
 import { CheckIcon, LockIcon, CoffeeIcon, PlusIcon, ZapIcon, ClockIcon, CalendarIcon } from '../Icons'
+import { formatMinutes } from '../../utils/helpers'
+import { formatDeadlineSlack, getDeadlineStatusMeta, getTaskDeadlineDisplay } from '../../utils/deadlineWarnings'
 
 export function TodayPage({
   todayIso,
   scheduleData,
   tasks,
   readinessData,
+  deadlineWarnings = [],
   onToggleTaskCompletion,
   onNavigate,
   busy,
@@ -126,6 +129,17 @@ export function TodayPage({
                       Due: {nextTaskDetail.deadline}
                     </span>
                   )}
+                  {(() => {
+                    const nextSource = nextScheduledTaskItem || deadlineWarnings.find((w) => w.task_id === nextTaskDetail.id)
+                    const { statusMeta, slackText } = getTaskDeadlineDisplay(nextSource)
+                    if (!statusMeta) return null
+                    return (
+                      <span className="meta-chip">
+                        <span className={`deadline-status-tag tone-${statusMeta.tone}`}>{statusMeta.label}</span>
+                        {slackText ? <span className="deadline-slack-inline">{slackText}</span> : null}
+                      </span>
+                    )
+                  })()}
                 </div>
               </div>
             ) : (
@@ -186,6 +200,7 @@ export function TodayPage({
                   if (item.type === 'task') {
                     const task = tasks.find((t) => t.id === item.task_id)
                     const isCompleted = task?.completed ?? false
+                    const { statusMeta, slackText } = getTaskDeadlineDisplay(item)
                     return (
                       <div
                         key={`timeline-task-${item.task_id}-${index}`}
@@ -215,6 +230,15 @@ export function TodayPage({
                             <span className="split-badge">
                               Split session {item.session_index || 1} of {item.session_count || item.total_sessions}
                             </span>
+                          )}
+                          {(item.deadline || statusMeta) && (
+                            <div className="timeline-deadline-meta">
+                              {item.deadline ? <span>Due {item.deadline}</span> : null}
+                              {statusMeta ? (
+                                <span className={`deadline-status-tag tone-${statusMeta.tone}`}>{statusMeta.label}</span>
+                              ) : null}
+                              {slackText ? <span className="deadline-slack-inline">{slackText}</span> : null}
+                            </div>
                           )}
                           {item.explanation && (
                             <p className="timeline-expl">{item.explanation}</p>
@@ -261,6 +285,61 @@ export function TodayPage({
               </div>
             )}
           </section>
+
+          {deadlineWarnings.length > 0 && (() => {
+            const overdueCount = deadlineWarnings.filter((w) => w.is_overdue).length
+            const atRiskCount = deadlineWarnings.length - overdueCount
+            const counts = []
+            if (overdueCount > 0) counts.push(`${overdueCount} overdue`)
+            if (atRiskCount > 0) counts.push(`${atRiskCount} at risk`)
+            return (
+              <section className="panel deadline-attention-panel" aria-label="Deadline attention">
+                <div className="panel-heading">
+                  <div>
+                    <span className="eyebrow">DEADLINE ATTENTION</span>
+                    <h2>Deadlines Needing Capacity</h2>
+                  </div>
+                  <span className="subtle-pill">{counts.join(' · ')}</span>
+                </div>
+                <div className="deadline-warning-list">
+                  {deadlineWarnings.map((w) => {
+                    const statusMeta = getDeadlineStatusMeta(w.deadline_status)
+                    const slackText = formatDeadlineSlack(w.deadline_slack_minutes, w.deadline_status)
+                    return (
+                      <div key={w.task_id ?? w.task} className={`deadline-warning-row ${w.is_overdue ? 'is-overdue' : 'is-at-risk'}`}>
+                        <div className="deadline-warning-main">
+                          <div className="deadline-warning-head">
+                            <strong>{w.task}</strong>
+                            {statusMeta ? (
+                              <span className={`deadline-status-tag tone-${statusMeta.tone}`}>{statusMeta.label}</span>
+                            ) : null}
+                          </div>
+                          <div className="deadline-warning-meta">
+                            {w.deadline ? <span>Due {w.deadline}</span> : null}
+                            {w.shortfall_minutes != null ? (
+                              <span>
+                                {formatMinutes(w.shortfall_minutes)} unscheduled
+                                {w.required_minutes != null ? ` of ${formatMinutes(w.required_minutes)}` : ''}
+                              </span>
+                            ) : null}
+                            {slackText ? <span className="deadline-slack-inline">{slackText}</span> : null}
+                          </div>
+                          {w.reason ? <p className="reason-text">{w.reason}</p> : null}
+                        </div>
+                        <button
+                          type="button"
+                          className="button button-quiet button-sm"
+                          onClick={() => onNavigate('calendar')}
+                        >
+                          Adjust in Calendar
+                        </button>
+                      </div>
+                    )
+                  })}
+                </div>
+              </section>
+            )
+          })()}
         </div>
 
         {/* Right Column: Quick Actions & Readiness Summary */}

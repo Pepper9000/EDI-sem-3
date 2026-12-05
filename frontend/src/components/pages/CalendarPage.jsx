@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react'
 import { ZapIcon, BanIcon, CoffeeIcon, CheckIcon, AlertIcon, PinIcon, TrashIcon, CloseIcon } from '../Icons'
+import { getTaskDeadlineDisplay } from '../../utils/deadlineWarnings'
 import {
   GRID_START_HOUR,
   GRID_END_HOUR,
@@ -17,6 +18,7 @@ export function CalendarPage({
   timeBlocks = [],
   settings = {},
   tasks = [],
+  deadlineWarnings = [],
   selectedTaskDetails,
   setSelectedTaskDetails,
   openTaskDetails,
@@ -481,6 +483,8 @@ export function CalendarPage({
                       const isManual = Boolean(task.is_manual)
                       const isSplit = Boolean(task.split_session || (task.session_count && task.session_count > 1))
                       const partLabel = isSplit ? `Part ${task.session_index || 1}/${task.session_count || task.total_sessions || 2}` : ''
+                      const { statusMeta } = getTaskDeadlineDisplay(task)
+                      const showCompactStatus = statusMeta && ['missed', 'at_risk', 'tight', 'unknown'].includes(task.deadline_status)
 
                       return (
                         <div
@@ -524,6 +528,9 @@ export function CalendarPage({
                           <div className="task-block-tags">
                             {task.difficulty ? <span>Diff {task.difficulty}/5</span> : null}
                             {task.deadline ? <span className="task-due-tag">Due {task.deadline}</span> : null}
+                            {showCompactStatus ? (
+                              <span className={`deadline-status-tag tone-${statusMeta.tone}`}>{statusMeta.label}</span>
+                            ) : null}
                           </div>
 
                           {/* Quick Accessible Move Action Button */}
@@ -568,22 +575,45 @@ export function CalendarPage({
                 </button>
               </div>
 
-              <div className="details-grid">
-                <div>
-                  <span>Duration</span>
-                  <strong>
-                    {formatMinutes(selectedTaskDetails.duration)}
-                    {selectedTaskDetails.total_duration && selectedTaskDetails.total_duration !== selectedTaskDetails.duration
-                      ? ` (${formatMinutes(selectedTaskDetails.total_duration)} total)`
-                      : ''}
-                  </strong>
-                </div>
-                <div><span>Placement</span><strong>{selectedTaskDetails.is_manual ? <><PinIcon size={13} /> Manual</> : <><ZapIcon size={13} /> Auto-placed</>}</strong></div>
-                <div><span>Difficulty</span><strong>{selectedTaskDetails.difficulty}/5</strong></div>
-                <div><span>Importance</span><strong>{selectedTaskDetails.importance}/5</strong></div>
-                <div><span>Scheduled Date</span><strong>{selectedTaskDetails.date || 'Unscheduled'}</strong></div>
-                <div><span>Scheduled Slot</span><strong>{selectedTaskDetails.start_time ? `${selectedTaskDetails.start_time}–${selectedTaskDetails.end_time}` : 'None'}</strong></div>
-              </div>
+              {(() => {
+                const { statusMeta, slackText, remainingMinutes } = getTaskDeadlineDisplay(selectedTaskDetails)
+                return (
+                  <div className="details-grid">
+                    <div>
+                      <span>Duration</span>
+                      <strong>
+                        {formatMinutes(selectedTaskDetails.duration)}
+                        {selectedTaskDetails.total_duration && selectedTaskDetails.total_duration !== selectedTaskDetails.duration
+                          ? ` (${formatMinutes(selectedTaskDetails.total_duration)} total)`
+                          : ''}
+                      </strong>
+                    </div>
+                    <div><span>Placement</span><strong>{selectedTaskDetails.is_manual ? <><PinIcon size={13} /> Manual</> : <><ZapIcon size={13} /> Auto-placed</>}</strong></div>
+                    <div><span>Difficulty</span><strong>{selectedTaskDetails.difficulty}/5</strong></div>
+                    <div><span>Importance</span><strong>{selectedTaskDetails.importance}/5</strong></div>
+                    <div><span>Scheduled Date</span><strong>{selectedTaskDetails.date || 'Unscheduled'}</strong></div>
+                    <div><span>Scheduled Slot</span><strong>{selectedTaskDetails.start_time ? `${selectedTaskDetails.start_time}–${selectedTaskDetails.end_time}` : 'None'}</strong></div>
+                    {selectedTaskDetails.deadline ? (
+                      <div><span>Deadline</span><strong>{selectedTaskDetails.deadline}</strong></div>
+                    ) : null}
+                    {statusMeta ? (
+                      <div>
+                        <span>Deadline Status</span>
+                        <strong className="details-deadline-value">
+                          <span className={`deadline-status-tag tone-${statusMeta.tone}`}>{statusMeta.label}</span>
+                          {slackText ? <span className="deadline-slack-inline">{slackText}</span> : null}
+                        </strong>
+                      </div>
+                    ) : null}
+                    {remainingMinutes != null ? (
+                      <div>
+                        <span>Unscheduled</span>
+                        <strong>{formatMinutes(remainingMinutes)} remaining</strong>
+                      </div>
+                    ) : null}
+                  </div>
+                )
+              })()}
 
               {selectedTaskDetails.explanation && (
                 <div className="details-explanation">
@@ -699,10 +729,29 @@ export function CalendarPage({
               Drag tasks into any available day column or click Move to pick a time.
             </p>
 
+            {deadlineWarnings.length > 0 ? (() => {
+              const overdueCount = deadlineWarnings.filter((w) => w.is_overdue).length
+              const atRiskCount = deadlineWarnings.length - overdueCount
+              const summaryParts = []
+              if (overdueCount > 0) summaryParts.push(`${overdueCount} overdue`)
+              if (atRiskCount > 0) summaryParts.push(`${atRiskCount} at risk`)
+              return (
+                <div className="deadline-summary-strip" role="status">
+                  <span className={`deadline-status-tag ${overdueCount > 0 ? 'tone-danger' : 'tone-amber'}`}>
+                    Deadlines
+                  </span>
+                  <span>{summaryParts.join(' · ')}</span>
+                </div>
+              )
+            })() : null}
+
             <div className="unscheduled-scroll-list">
               {unscheduledTasksList.length ? (
                 unscheduledTasksList.map((item) => {
                   const isSelected = selectedTaskDetails?.task_id === item.task_id
+                  const { statusMeta, slackText, remainingMinutes } = getTaskDeadlineDisplay(item)
+                  const unschedDuration = remainingMinutes ?? item.duration
+                  const isPartial = Boolean(item.total_duration && unschedDuration < item.total_duration)
                   return (
                     <article
                       key={item.task_id || item.task}
@@ -724,12 +773,18 @@ export function CalendarPage({
                     >
                       <div className="unscheduled-card-head">
                         <strong>{item.task}</strong>
-                        <span className="duration-tag">{formatMinutes(item.duration)}</span>
+                        <span className="duration-tag">
+                          {isPartial ? `${formatMinutes(unschedDuration)} left` : formatMinutes(unschedDuration)}
+                        </span>
                       </div>
                       <div className="unscheduled-card-meta">
                         <span>Diff {item.difficulty}/5</span>
                         <span>Imp {item.importance}/5</span>
                         {item.deadline ? <span className="deadline-tag">Due {item.deadline}</span> : null}
+                        {statusMeta ? (
+                          <span className={`deadline-status-tag tone-${statusMeta.tone}`}>{statusMeta.label}</span>
+                        ) : null}
+                        {slackText ? <span className="deadline-slack-inline">{slackText}</span> : null}
                       </div>
                       <p className="reason-text">{item.reason || 'No suitable slot found within horizon.'}</p>
                       <div style={{ display: 'flex', gap: '6px', marginTop: '6px' }}>

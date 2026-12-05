@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useEffectEvent, useState } from 'react'
 import { api, clearToken, getToken, setOnAuthError, setRefreshToken, setToken } from './services/api.js'
 import { computeProductivityInsights } from './services/insights.js'
+import { consolidateDeadlineWarnings } from './utils/deadlineWarnings.js'
 import { Sidebar } from './components/Sidebar'
 import { Header } from './components/Header'
 import { TodayPage } from './components/pages/TodayPage'
@@ -148,6 +149,8 @@ function App() {
     actual_duration: '',
   })
   const [insights, setInsights] = useState(null)
+  const [mlStatusState, setMlStatusState] = useState(null)
+  const [mlEvaluationState, setMlEvaluationState] = useState(null)
   const [readinessData, setReadinessData] = useState(null)
   const initialSleep = getDefaultSleepInterval(pageDate)
   const [readinessForm, setReadinessForm] = useState({
@@ -173,12 +176,14 @@ function App() {
   const refreshDashboard = async () => {
     setHistoryLoading(true)
     try {
-      const [taskData, schedule, windows, blocks, energy, bio, feedbackData, settingData, insightsData, readinessRes, historyRes] = await Promise.all([
+      const [taskData, schedule, windows, blocks, energy, bio, feedbackData, settingData, insightsData, readinessRes, historyRes, mlStatusRes, mlEvalRes] = await Promise.all([
       api.getTasks(), api.getSchedule(), api.getAvailability(), api.getTimeBlocks().catch(() => []), api.getEnergy(),
       api.getBiologicalState(), api.getFeedback(), api.getSettings(),
       api.getProductivityInsights().catch(() => null),
       api.getReadiness().catch(() => null),
       api.getTaskHistory().catch(() => ({ history: [] })),
+      api.getMlStatus().then((data) => ({ data, error: null })).catch((err) => ({ data: null, error: err?.message || 'Unable to load ML model status.' })),
+      api.getMlEvaluation().then((data) => ({ data, error: null })).catch((err) => ({ data: null, error: err?.message || 'Unable to load ML evaluation.' })),
     ])
     setTasks(taskData)
     setTaskHistory(historyRes?.history || [])
@@ -190,6 +195,8 @@ function App() {
     setSettings(settingData)
     setEndOfDayDraft(settingData.end_of_day)
     setInsights(insightsData)
+    setMlStatusState(mlStatusRes)
+    setMlEvaluationState(mlEvalRes)
     setReadinessData(readinessRes)
     if (readinessRes?.checkin) {
       setReadinessForm((prev) => ({
@@ -202,6 +209,7 @@ function App() {
         sleep_quality: readinessRes.checkin.sleep_quality !== null && readinessRes.checkin.sleep_quality !== undefined ? String(readinessRes.checkin.sleep_quality) : '',
       }))
     }
+    return schedule
     } finally {
       setHistoryLoading(false)
     }
@@ -235,6 +243,8 @@ function App() {
     setScheduleData(null)
     setBiologicalState(null)
     setInsights(null)
+    setMlStatusState(null)
+    setMlEvaluationState(null)
     setReadinessData(null)
     setSettings({ end_of_day: '22:00' })
     setEndOfDayDraft('22:00')
@@ -444,13 +454,20 @@ function App() {
         notes: editTaskForm.notes ? editTaskForm.notes.trim() : null,
       }
       const result = await api.updateTask(editingTask.id, payload)
-      await refreshDashboard()
+      const freshSchedule = await refreshDashboard()
       if (selectedTaskDetails && (selectedTaskDetails.task_id === editingTask.id || selectedTaskDetails.id === editingTask.id)) {
+        const freshScheduled = (freshSchedule?.days || [])
+          .flatMap((d) => d.schedule || [])
+          .find((e) => e.type === 'task' && e.task_id === editingTask.id)
+        const freshUnplaced = (freshSchedule?.unscheduled_tasks || [])
+          .find((e) => e.task_id === editingTask.id)
+        const freshItem = freshScheduled || freshUnplaced
         setSelectedTaskDetails((prev) => ({
           ...prev,
-          task: result.task?.name || payload.name,
+          ...(freshItem || {}),
+          task: freshItem?.task || result.task?.name || payload.name,
           name: result.task?.name || payload.name,
-          duration: payload.duration,
+          duration: freshItem?.duration ?? payload.duration,
           difficulty: payload.difficulty,
           importance: payload.importance,
           deadline: payload.deadline,
@@ -475,10 +492,14 @@ function App() {
       const result = await api.setTaskCompletion(taskId, completed)
       await refreshDashboard()
       if (selectedTaskDetails && (selectedTaskDetails.task_id === taskId || selectedTaskDetails.id === taskId)) {
-        setSelectedTaskDetails((prev) => ({
-          ...prev,
-          completed: result.task?.completed ?? completed,
-        }))
+        if (completed) {
+          setSelectedTaskDetails(null)
+        } else {
+          setSelectedTaskDetails((prev) => ({
+            ...prev,
+            completed: result.task?.completed ?? completed,
+          }))
+        }
       }
       setStatusMessage(result.message || (completed ? 'Task completed.' : 'Task reopened.'))
     })
@@ -639,6 +660,18 @@ function App() {
     await runAction('schedule', async () => {
       const result = await api.getSchedule()
       setScheduleData(result)
+      if (selectedTaskDetails) {
+        const tid = selectedTaskDetails.task_id || selectedTaskDetails.id
+        const freshScheduled = (result?.days || [])
+          .flatMap((d) => d.schedule || [])
+          .find((e) => e.type === 'task' && e.task_id === tid)
+        const freshUnplaced = (result?.unscheduled_tasks || [])
+          .find((e) => e.task_id === tid)
+        const freshItem = freshScheduled || freshUnplaced
+        if (freshItem) {
+          setSelectedTaskDetails((prev) => ({ ...prev, ...freshItem }))
+        }
+      }
       setStatusMessage(result.message)
     })
   }
@@ -805,7 +838,7 @@ function App() {
   const scheduledTaskIds = new Set(
     horizonDays.flatMap((d) => (d.schedule || []).filter((e) => e.type === 'task').map((e) => e.task_id))
   )
-  const unscheduledTasksList = scheduleData?.unscheduled_tasks?.length
+  const unscheduledTasksList = Array.isArray(scheduleData?.unscheduled_tasks)
     ? scheduleData.unscheduled_tasks
     : activeTasks.filter((t) => !scheduledTaskIds.has(t.id)).map((t) => ({
         task_id: t.id,
@@ -817,6 +850,8 @@ function App() {
         type: 'unscheduled',
         reason: 'No suitable slot found within the 7-day planning horizon.',
       }))
+
+  const deadlineWarnings = consolidateDeadlineWarnings(scheduleData, tasks)
 
   const activeInsights = insights || computeProductivityInsights(feedback)
 
@@ -1152,6 +1187,7 @@ function App() {
               scheduleData={scheduleData}
               tasks={tasks}
               readinessData={readinessData}
+              deadlineWarnings={deadlineWarnings}
               onToggleTaskCompletion={handleToggleTaskCompletion}
               onNavigate={setActivePage}
               busy={busy}
@@ -1165,6 +1201,7 @@ function App() {
               timeBlocks={timeBlocks}
               settings={settings}
               tasks={tasks}
+              deadlineWarnings={deadlineWarnings}
               selectedTaskDetails={selectedTaskDetails}
               setSelectedTaskDetails={setSelectedTaskDetails}
               openTaskDetails={openTaskDetails}
@@ -1282,6 +1319,8 @@ function App() {
               feedback={feedback}
               tasks={tasks}
               readinessData={readinessData}
+              mlStatusState={mlStatusState}
+              mlEvaluationState={mlEvaluationState}
             />
           )}
           {activePage === 'feedback' && (

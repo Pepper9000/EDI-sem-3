@@ -3382,3 +3382,133 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   line-height: 1.5;
   word-break: break-word;
 }
+
+/* Deadline Status & Warnings (M07.2) */
+.deadline-status-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 650;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.deadline-status-tag.tone-danger {
+  background: var(--danger-light);
+  color: var(--danger);
+}
+
+.deadline-status-tag.tone-amber {
+  background: var(--amber-light);
+  color: var(--amber);
+}
+
+.deadline-status-tag.tone-teal {
+  background: var(--teal-tint);
+  color: var(--teal);
+}
+
+.deadline-status-tag.tone-muted {
+  background: var(--elevated);
+  color: var(--muted);
+}
+
+.deadline-slack-inline {
+  font-size: 10.5px;
+  color: var(--muted);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.details-deadline-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.deadline-summary-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--elevated);
+  border: 1px solid var(--border-subtle);
+  font-size: 11px;
+  color: var(--secondary);
+  font-weight: 550;
+}
+
+.timeline-deadline-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--secondary);
+}
+
+.deadline-attention-panel {
+  margin-top: 16px;
+}
+
+.deadline-warning-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.deadline-warning-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--elevated);
+}
+
+.deadline-warning-row.is-overdue {
+  border-left: 3px solid var(--danger);
+}
+
+.deadline-warning-row.is-at-risk {
+  border-left: 3px solid var(--amber);
+}
+
+.deadline-warning-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.deadline-warning-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.deadline-warning-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--secondary);
+}
+
+@media (max-width: 600px) {
+  .deadline-warning-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

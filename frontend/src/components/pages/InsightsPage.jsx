@@ -1,6 +1,7 @@
 import React from 'react'
 import { StarIcon } from '../Icons'
 import { formatMinutes } from '../../utils/helpers'
+import { deriveMlModelState } from '../../utils/mlInsights'
 
 export function InsightsPage({
   insights = {},
@@ -8,7 +9,16 @@ export function InsightsPage({
   feedback = [],
   tasks = [],
   readinessData = {},
+  mlStatusState = null,
+  mlEvaluationState = null,
 }) {
+  const mlState = deriveMlModelState(mlStatusState, mlEvaluationState)
+  const toneColorMap = {
+    teal: 'var(--teal)',
+    amber: 'var(--amber)',
+    danger: 'var(--danger)',
+    muted: 'var(--muted)',
+  }
   const horizonDays = scheduleData?.days || []
   const durationMetrics = insights?.duration_metrics || {}
   const compatibility = insights?.compatibility_comparison || {}
@@ -208,13 +218,13 @@ export function InsightsPage({
             <span className="eyebrow">ADAPTIVE SCHEDULER</span>
             <h2>ML Optimization Model</h2>
             <p className="panel-desc">
-              DayPlan employs scikit-learn models (logistic regression and ranking estimators) to order and fit tasks into optimal availability windows based on difficulty and energy state.
+              DayPlan fits a scikit-learn logistic regression pipeline (with StandardScaler) on recorded task feedback and evaluates generalization with Leave-One-Out Cross-Validation (LOOCV).
             </p>
 
             <div className="ml-status-box">
               <div className="ml-status-row">
                 <span>Model Engine:</span>
-                <strong>scikit-learn (LogisticRegression + Priority Scoring)</strong>
+                <strong>scikit-learn (StandardScaler + LogisticRegression)</strong>
               </div>
               <div className="ml-status-row">
                 <span>Validation Scheme:</span>
@@ -222,19 +232,71 @@ export function InsightsPage({
               </div>
               <div className="ml-status-row">
                 <span>Feature Inputs:</span>
-                <strong>Energy rating, task difficulty, duration, circadian hour</strong>
+                <strong>Reported/effective energy, task difficulty, duration</strong>
               </div>
               <div className="ml-status-row">
                 <span>Training Status:</span>
-                <strong style={{ color: totalFeedbackCount >= 5 ? 'var(--teal)' : 'var(--amber)' }}>
-                  {totalFeedbackCount >= 5 ? 'Personalized weights active' : 'Cold-start heuristic fallback'}
+                <strong style={{ color: toneColorMap[mlState.statusTone] }}>
+                  {mlState.statusLabel}
                 </strong>
               </div>
+              {mlState.feedbackRecords !== null && (
+                <div className="ml-status-row">
+                  <span>Feedback Sample:</span>
+                  <strong>
+                    {mlState.feedbackRecords} {mlState.feedbackRecords === 1 ? 'record' : 'records'}
+                    {mlState.positiveCount !== null && mlState.negativeCount !== null
+                      ? ` (${mlState.positiveCount} completed / ${mlState.negativeCount} not completed)`
+                      : ''}
+                  </strong>
+                </div>
+              )}
+              <div className="ml-status-row">
+                <span>LOOCV Evaluation:</span>
+                <strong style={{ color: toneColorMap[mlState.evalTone] }}>
+                  {mlState.evalLabel}
+                </strong>
+              </div>
+              {mlState.metrics && (
+                <>
+                  <div className="ml-status-row">
+                    <span>Brier Score (Model vs Prior):</span>
+                    <strong>
+                      {mlState.metrics.modelBrierScore !== null ? mlState.metrics.modelBrierScore : '—'} vs {mlState.metrics.baselineBrierScore !== null ? mlState.metrics.baselineBrierScore : '—'}
+                      {mlState.metrics.brierScoreImproved !== null
+                        ? (mlState.metrics.brierScoreImproved ? ' (improved)' : ' (no improvement)')
+                        : ''}
+                    </strong>
+                  </div>
+                  <div className="ml-status-row">
+                    <span>Accuracy (Model vs Prior):</span>
+                    <strong>
+                      {mlState.metrics.modelAccuracy !== null ? `${Math.round(mlState.metrics.modelAccuracy * 100)}%` : '—'} vs {mlState.metrics.baselineAccuracy !== null ? `${Math.round(mlState.metrics.baselineAccuracy * 100)}%` : '—'}
+                    </strong>
+                  </div>
+                  <div className="ml-status-row">
+                    <span>Balanced Accuracy (Model vs Prior):</span>
+                    <strong>
+                      {mlState.metrics.modelBalancedAccuracy !== null ? `${Math.round(mlState.metrics.modelBalancedAccuracy * 100)}%` : '—'} vs {mlState.metrics.baselineBalancedAccuracy !== null ? `${Math.round(mlState.metrics.baselineBalancedAccuracy * 100)}%` : '—'}
+                    </strong>
+                  </div>
+                </>
+              )}
             </div>
 
             <div className="insights-caution-box" style={{ marginTop: '16px' }}>
-              <p className="caution-summary">{insights.summary || 'Awaiting task feedback data to evaluate predictive patterns.'}</p>
-              <p className="caution-note">{insights.cautionary_note || 'Observational correlation does not establish causation. Task outcomes depend on interruptions and personal pacing.'}</p>
+              <p className="caution-summary">{mlState.statusMessage}</p>
+              <p className="caution-note">{mlState.evalMessage}</p>
+              {mlState.evalLimitations && (
+                <p className="caution-note" style={{ marginTop: '6px' }}>
+                  {mlState.evalLimitations}
+                </p>
+              )}
+              {(insights.summary || insights.cautionary_note) && (
+                <p className="caution-note" style={{ marginTop: '6px' }}>
+                  {insights.summary || ''} {insights.cautionary_note || ''}
+                </p>
+              )}
             </div>
           </section>
         </div>

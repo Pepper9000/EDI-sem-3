@@ -223,6 +223,8 @@ const api = {
   }),
   getFeedback: () => request('/feedback'),
   submitFeedback: (feedback) => request('/feedback', { method: 'POST', body: JSON.stringify(feedback) }),
+  getMlStatus: () => request('/ml-status'),
+  getMlEvaluation: () => request('/ml/evaluation'),
   getProductivityInsights: () => request('/productivity-insights'),
   rescheduleTask: (taskId, { date, start_time }) => request(`/tasks/${taskId}/reschedule`, {
     method: 'POST',
