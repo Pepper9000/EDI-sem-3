@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { formatMinutes } from '../../utils/helpers'
-import { ClockIcon, NotesIcon, ChevronUpIcon, ChevronDownIcon } from '../Icons'
+import { ClockIcon, NotesIcon, ChevronUpIcon, ChevronDownIcon, RepeatIcon } from '../Icons'
+import { RecurrenceFields } from '../RecurrenceFields'
 
 export function TasksPage({
   tasks = [],
@@ -121,6 +122,8 @@ export function TasksPage({
                 />
               </label>
 
+              <RecurrenceFields form={taskForm} setForm={setTaskForm} disabled={Boolean(busy)} />
+
               <button
                 type="submit"
                 className="button button-primary button-wide"
@@ -187,6 +190,11 @@ export function TasksPage({
                     </div>
                     <div className="task-info-col">
                       <strong className="task-name-text">{task.name}</strong>
+                      {task.series_id && (
+                        <span className="recurrence-indicator" title="Recurring occurrence">
+                          <RepeatIcon size={12} /> {task.occurrence_date}
+                        </span>
+                      )}
                       <div className="task-meta-chips">
                         <span className="meta-chip duration-chip">
                           <ClockIcon size={12} />
@@ -278,6 +286,11 @@ export function TasksPage({
                       </div>
                       <div className="task-info-col">
                         <span className="task-name-text strike">{task.name}</span>
+                        {task.series_id && (
+                          <span className="recurrence-indicator" title="Recurring occurrence">
+                            <RepeatIcon size={12} /> {task.occurrence_date}
+                          </span>
+                        )}
                         <div className="task-meta-chips">
                           <span className="meta-chip duration-chip">
                             <ClockIcon size={12} />

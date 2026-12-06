@@ -175,6 +175,29 @@ test('rescheduleTask sends POST to /tasks/:id/reschedule with date and start_tim
   }
 })
 
+test('recurring-series updates and deletes use the task series routes', async () => {
+  const originalFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+    return jsonResponse({ message: 'Series updated' })
+  }
+
+  try {
+    const task = { name: 'Daily review', duration: 30, recurrence: { frequency: 'daily' } }
+    await api.updateTaskSeries(17, task)
+    await api.deleteTaskSeries(17)
+
+    assert.equal(calls[0][0], 'http://127.0.0.1:8000/tasks/17/series')
+    assert.equal(calls[0][1].method, 'PUT')
+    assert.equal(calls[0][1].body, JSON.stringify(task))
+    assert.equal(calls[1][0], 'http://127.0.0.1:8000/tasks/17/series')
+    assert.equal(calls[1][1].method, 'DELETE')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
 test('rescheduleTask throws error with detail message on rejected drops', async () => {
   const originalFetch = globalThis.fetch
   globalThis.fetch = async () => ({

@@ -1,6 +1,6 @@
 # PROJECT_STATUS.md — DayPlan (Chronos)
 
-**Overall Status:** M00–M09.2 implementation is complete, including proactive break and buffer reservation and automatic task reflow after manual placement. M08.1 browser verification confirmed the calendar, deadline warnings, Insights ML states, and 375px layout. The Feedback `IndexSizeError` was not reproduced. History filtering now uses local dates for timezone-aware completion timestamps; scheduler tests use a consistent fixed local date and clock. The full backend suite passes.
+**Overall Status:** M00–M09.3 implementation is complete, including recurring task series with bounded, occurrence-specific scheduling. M08.1 browser verification confirmed the calendar, deadline warnings, Insights ML states, and 375px layout. M09.3 browser verification covered recurring task creation, editing, completion, deletion, and preservation of completed history. History filtering now uses local dates for timezone-aware completion timestamps; scheduler tests use a consistent fixed local date and clock. The full backend suite passes.
 
 ---
 
@@ -45,24 +45,33 @@
   - Automatic work may split and move across days. Any remaining work is kept in the existing unscheduled response and deadline warning, with exact scheduled and shortfall durations.
   - Unaffected automatic slots remain stable when the existing scheduling priorities and remaining capacity still select those slots. Automatic schedules remain generated from current state rather than persisted separately.
   - Validation completes before the manual placement is written; rejected moves preserve stored and in-memory placements.
+- **M09.3 (Recurring Tasks):**
+  - Supports daily, weekly (selected weekdays), and custom day/week intervals, with never, inclusive end-date, or maximum-occurrence limits. Weekdays use Monday=0 through Sunday=6.
+  - The first occurrence is today, or the first selected weekday on or after today. A supplied deadline applies to that first occurrence; subsequent occurrences are due on their scheduled local dates. Editing a future series restarts the revised rule from the current local date; completed history is not rewritten.
+  - Persists recurrence rules in `recurrence_series` and occurrence identity/status on `tasks`. Stable UUID5 occurrence IDs plus unique series/date and occurrence-ID indexes make generation idempotent. Only the seven-day planning horizon is materialized; infinite series are never expanded beyond it.
+  - Occurrences use the existing scheduler independently, including deadlines, energy matching, availability, busy blocks, splitting, recovery reservations, manual placement/reflow, and accurate unscheduled durations. Occurrences are constrained to their own dates; missed incomplete occurrences are tombstoned as skipped and never become backlog.
+  - Individual occurrences can be edited, completed, or deleted. Series editing/deletion affects incomplete occurrences from today onward, while completed rows remain in history. Skipped and deleted rows are retained as tombstones so refreshes and restarts do not regenerate them.
+  - Adds optional Repeat controls to task creation and editing, subtle indicators in Tasks, Calendar, and History, and scope prompts for editing/deleting one occurrence versus the future series. Completed occurrences remain protected while still allowing future-series deletion.
+  - Adds recurrence regression coverage for intervals, weekdays, end conditions, calendar boundaries, horizon/idempotency, deadlines, occurrence lifecycle, manual placement/recovery, and insufficient capacity.
 
 ---
 
 ## Architecture & Important File Locations
 - **Backend Entry & Routers:** `backend/main.py`, `backend/routes/{auth,availability,energy,feedback,readiness,settings,tasks}.py`
-- **Schemas & Persistence:** `backend/models/schemas.py`, `backend/services/db.py` (SQLite WAL, `data/dayplan.db` default, override via `DAYPLAN_DB_PATH`)
+- **Schemas & Persistence:** `backend/models/schemas.py`, `backend/services/db.py`, `backend/services/recurrence.py` (SQLite WAL, `data/dayplan.db` default, override via `DAYPLAN_DB_PATH`)
 - **State, Readiness, Insights & Scheduling:** `backend/services/state.py`, `backend/services/readiness.py`, `backend/services/insights.py`, `backend/services/scheduler.py`
 - **ML Pipeline & Evaluation:** `backend/ml/personalization.py` (`StandardScaler -> LogisticRegression` on `[energy, difficulty, duration]`; LOOCV gated at `>= 10` records and `>= 2` per class)
 - **Backend Tests:** `backend/test_api.py`, `backend/tests/test_concurrent_task_ids.py`, `backend/tests/test_history_and_notes.py`, `backend/tests/test_pass1_fixes.py`, `backend/tests/test_deadline_scheduling.py`
 - **Frontend Entry & API Client:** `frontend/src/App.jsx`, `frontend/src/services/api.js`, `frontend/src/services/insights.js`
-- **Frontend Utilities & Pages:** `frontend/src/utils/{helpers,deadlineWarnings,mlInsights}.js`, `frontend/src/components/pages/{TodayPage,CalendarPage,TasksPage,AvailabilityPage,ReadinessPage,InsightsPage,FeedbackPage,HistoryPage,HelpPage}.jsx`, `frontend/src/index.css`
+- **Frontend Utilities & Pages:** `frontend/src/utils/{helpers,deadlineWarnings,mlInsights}.js`, `frontend/src/components/{RecurrenceFields.jsx,pages/{TodayPage,CalendarPage,TasksPage,AvailabilityPage,ReadinessPage,InsightsPage,FeedbackPage,HistoryPage,HelpPage}.jsx}`, `frontend/src/index.css`
 - **Frontend Tests:** `frontend/src/services/api.test.js`, `frontend/src/utils/deadlineWarnings.test.js`, `frontend/src/utils/mlInsights.test.js`
 
 ---
 
 ## Key API Contracts
 - **Auth:** `POST /auth/register`, `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout`, `GET /auth/me`
-- **Tasks & Scheduling:** `GET/POST/DELETE /tasks`, `GET /tasks/history`, `PUT /tasks/{task_id}`, `PATCH /tasks/{task_id}/completion`, `DELETE /tasks/{task_id}`, `POST /tasks/{task_id}/reschedule`, `GET /schedule`
+- **Tasks & Scheduling:** `GET/POST/DELETE /tasks`, `GET /tasks/history`, `PUT /tasks/{task_id}`, `PUT/DELETE /tasks/{task_id}/series`, `PATCH /tasks/{task_id}/completion`, `DELETE /tasks/{task_id}`, `POST /tasks/{task_id}/reschedule`, `GET /schedule`
+  - Recurring tasks expose additive `series_id`, `occurrence_id`, `occurrence_date`, recurrence settings, and occurrence deadline metadata. One-off tasks continue to work with null recurrence metadata.
   - `/schedule` returns `days` (7 consecutive days), `schedule` (target day entries), `weekly_overview`, `unscheduled_tasks`, `deadline_warnings`, `horizon_start`, `horizon_end`, plus readiness/energy summary fields.
   - Task and unscheduled entries include `deadline_status` (`missed | at_risk | tight | on_track | unknown | none`) and `deadline_slack_minutes` (`int | null`).
 - **Availability, Busy & Settings:** `GET/POST/DELETE /availability`, `DELETE /availability/window`, `POST /availability/weekly`, `POST /availability/weekly/preview`, `GET/POST/DELETE /time-blocks`, `DELETE /time-blocks/block`, `GET/POST /time-blocks/weekly`, `GET /time-blocks/recurring`, `DELETE /time-blocks/weekly/{rule_id}`, `DELETE /time-blocks/recurring/{rule_id}`, `GET /time-blocks/exceptions`, `GET/PUT /settings`
@@ -92,7 +101,7 @@ cd "C:\EDI sem 3\frontend"
 .\node_modules\.bin\vite.cmd
 ```
 
-### Final Verification Counts (M09.1 Checkpoint)
+### Final Verification Counts (M09.3 Checkpoint)
 - **Backend (`pytest -q`):** **186 passed, 0 failed** (3 existing `slowapi` deprecation warnings; M09.1).
 - **Frontend (`node --test`):** **97 passed, 0 failed** (M08.1).
 - **Linter (`oxlint`):** **0 warnings, 0 errors** (23 files, 104 rules).
@@ -114,6 +123,13 @@ cd "C:\EDI sem 3\frontend"
 - **M09.2 Frontend Lint:** **0 warnings, 0 errors**.
 - **M09.2 Frontend Production Build:** Passed.
 - **M09.2 Diff Check:** `git diff --check` passed.
+- **M09.3 Focused Recurrence Tests:** `tests/test_recurring_tasks.py` **18 passed, 0 failed**.
+- **M09.3 Full Backend Suite:** **210 passed, 0 failed** (3 existing `slowapi` deprecation warnings).
+- **M09.3 Frontend Tests:** **98 passed, 0 failed**.
+- **M09.3 Frontend Lint:** **0 warnings, 0 errors**.
+- **M09.3 Production Build:** Passed.
+- **M09.3 Browser Verification:** On an isolated local database, created a counted daily series, completed one occurrence, edited future occurrences, deleted an individual occurrence, and deleted future occurrences from active and completed occurrences. Also edited one active occurrence through the UI and confirmed the other six occurrences retained their original values. Completed history remained visible; the completed-occurrence dialog offered only future-series deletion.
+- **M09.3 Diff Check:** `git diff --check` passed.
 
 ---
 
@@ -127,7 +143,7 @@ cd "C:\EDI sem 3\frontend"
 2. **Greedy `protected_tasks` Admission:** Under overloaded in-horizon deadlines, `protected_tasks` admits tasks greedily in `-score` order rather than maximizing completed task count or total weighted value.
 3. **No Global Optimization:** Uses score-ordered forward allocation with an EDF feasibility guard rather than an exact ILP/CP-SAT global solver.
 4. **Fixed Circadian Profile:** Slot matching uses the existing fixed hourly profile and is not personalized from biological measurements or learned predictions.
-5. **No Recurring Tasks:** Only recurring busy rules are supported; tasks themselves do not recur.
+5. **Occurrence exception scope:** A skipped or individually deleted occurrence is permanent; this milestone does not add a per-occurrence restore action or recurrence-specific exception editing.
 
 ### Remaining Product & Test Gaps
 - Zero automated React DOM/Playwright/E2E component tests.
@@ -137,8 +153,7 @@ cd "C:\EDI sem 3\frontend"
 ---
 
 ## Prioritized Roadmap & Recommended Next Milestone
-1. **M09.3 (P1 Scheduling Extensions):** Recurring tasks.
-2. **M10 (P2–P3 Polish & Testing):** Dedicated Settings/wearable UI, React component/E2E tests (Playwright or Vitest+RTL), dead-code cleanup (`backend/frontend/index.html` review), and `README.md` refresh.
+1. **M10 (P2–P3 Polish & Testing):** Dedicated Settings/wearable UI, automated React component/E2E tests (Playwright or Vitest+RTL), dead-code cleanup (`backend/frontend/index.html` review), and `README.md` refresh.
 
 ### M08 Acceptance Criteria
 - M08.1 browser verification covers deadline warnings, Insights ML states, Calendar alignment, logout, and 375px layout; the reported Feedback exception remains unreproduced.

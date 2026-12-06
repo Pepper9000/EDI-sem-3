@@ -13,9 +13,28 @@ import { InsightsPage } from './components/pages/InsightsPage'
 import { FeedbackPage } from './components/pages/FeedbackPage'
 import { HelpPage } from './components/pages/HelpPage'
 import { HistoryPage } from './components/pages/HistoryPage'
+import { RecurrenceFields } from './components/RecurrenceFields'
 
 
-const defaultTaskForm = { name: '', difficulty: 3, duration: 60, importance: 3, deadline: '', notes: '' }
+const defaultRecurrence = {
+  frequency: 'daily',
+  interval_value: 1,
+  interval_unit: 'days',
+  weekdays: [],
+  end_condition: 'never',
+  end_date: null,
+  max_occurrences: null,
+}
+const defaultTaskForm = {
+  name: '',
+  difficulty: 3,
+  duration: 60,
+  importance: 3,
+  deadline: '',
+  notes: '',
+  repeat_enabled: false,
+  recurrence: defaultRecurrence,
+}
 const pageLoadedAt = new Date()
 const pageDate = new Date(pageLoadedAt.getTime() - pageLoadedAt.getTimezoneOffset() * 60_000).toISOString().slice(0, 10)
 const pageLoadedHour = pageLoadedAt.getHours()
@@ -164,6 +183,8 @@ function App() {
   const [selectedTaskDetails, setSelectedTaskDetails] = useState(null)
   const [editingTask, setEditingTask] = useState(null)
   const [editTaskForm, setEditTaskForm] = useState(defaultTaskForm)
+  const [editingSeries, setEditingSeries] = useState(false)
+  const [recurrencePrompt, setRecurrencePrompt] = useState(null)
   const [rescheduleForm, setRescheduleForm] = useState({ date: pageDate, start_time: '09:00' })
   const [draggedTask, setDraggedTask] = useState(null)
   const [dragOverDate, setDragOverDate] = useState(null)
@@ -278,6 +299,8 @@ function App() {
     setSelectedTaskDetails(null)
     setEditingTask(null)
     setEditTaskForm(defaultTaskForm)
+    setEditingSeries(false)
+    setRecurrencePrompt(null)
     setRescheduleForm({ date: pageDate, start_time: '09:00' })
     setDraggedTask(null)
     setDragOverDate(null)
@@ -406,7 +429,19 @@ function App() {
         duration: Number(taskForm.duration),
         deadline: taskForm.deadline || null,
         notes: taskForm.notes ? taskForm.notes.trim() : null,
+        recurrence: taskForm.repeat_enabled
+          ? {
+              ...taskForm.recurrence,
+              end_date: taskForm.recurrence.end_condition === 'date'
+                ? taskForm.recurrence.end_date || null
+                : null,
+              max_occurrences: taskForm.recurrence.end_condition === 'count'
+                ? Number(taskForm.recurrence.max_occurrences)
+                : null,
+            }
+          : null,
       }
+      delete payload.repeat_enabled
       const result = await api.createTask(payload)
       setTaskForm(defaultTaskForm)
       setStatusMessage(result.message)
@@ -414,17 +449,30 @@ function App() {
     })
   }
 
-  const handleOpenEdit = (task) => {
+  const openEditTask = (task, editSeries = false) => {
     setEditingTask(task)
+    setEditingSeries(editSeries)
     setEditTaskForm({
       name: task.name,
       difficulty: task.difficulty,
       duration: task.duration,
       importance: task.importance,
-      deadline: task.deadline || '',
+      deadline: editSeries && task.series_id
+        ? task.recurrence_first_deadline || ''
+        : task.deadline || '',
       notes: task.notes || '',
+      repeat_enabled: editSeries && Boolean(task.series_id),
+      recurrence: task.recurrence || defaultRecurrence,
     })
     setError('')
+  }
+
+  const handleOpenEdit = (task) => {
+    if (task.series_id) {
+      setRecurrencePrompt({ task, action: 'edit' })
+      return
+    }
+    openEditTask(task)
   }
 
   const handleEditTaskSubmit = async (event) => {
@@ -453,8 +501,21 @@ function App() {
         importance: Number(editTaskForm.importance),
         deadline: editTaskForm.deadline || null,
         notes: editTaskForm.notes ? editTaskForm.notes.trim() : null,
+        recurrence: editingSeries || editTaskForm.repeat_enabled
+          ? {
+              ...editTaskForm.recurrence,
+              end_date: editTaskForm.recurrence.end_condition === 'date'
+                ? editTaskForm.recurrence.end_date || null
+                : null,
+              max_occurrences: editTaskForm.recurrence.end_condition === 'count'
+                ? Number(editTaskForm.recurrence.max_occurrences)
+                : null,
+            }
+          : null,
       }
-      const result = await api.updateTask(editingTask.id, payload)
+      const result = editingSeries
+        ? await api.updateTaskSeries(editingTask.id, payload)
+        : await api.updateTask(editingTask.id, payload)
       const freshSchedule = await refreshDashboard()
       if (selectedTaskDetails && (selectedTaskDetails.task_id === editingTask.id || selectedTaskDetails.id === editingTask.id)) {
         const freshScheduled = (freshSchedule?.days || [])
@@ -475,6 +536,7 @@ function App() {
         }))
       }
       setEditingTask(null)
+      setEditingSeries(false)
       setStatusMessage(result.message || `Task "${payload.name}" updated successfully.`)
     })
   }
@@ -506,16 +568,50 @@ function App() {
     })
   }
 
-  const handleTaskDelete = async (task) => {
-    if (!window.confirm(`Remove “${task.name}” from your task list?`)) return
+  const deleteTask = async (task, deleteSeries = false, fromCalendar = false) => {
     await runAction(`delete-task-${task.id}`, async () => {
-      const result = await api.deleteTask(task.id)
-      if (selectedTaskDetails?.task_id === task.id) {
-        setSelectedTaskDetails(null)
+      try {
+        const result = deleteSeries
+          ? await api.deleteTaskSeries(task.id)
+          : await api.deleteTask(task.id)
+        if (selectedTaskDetails?.task_id === task.id) {
+          setSelectedTaskDetails(null)
+        }
+        setRecurrencePrompt(null)
+        if (fromCalendar) {
+          setTrashFeedback('success')
+          setTimeout(() => setTrashFeedback(null), 2500)
+        }
+        setStatusMessage(result.message)
+        await refreshDashboard()
+      } catch (deleteError) {
+        if (fromCalendar) {
+          setTrashFeedback('error')
+          setTimeout(() => setTrashFeedback(null), 3000)
+        }
+        throw deleteError
       }
-      setStatusMessage(result.message)
-      await refreshDashboard()
     })
+  }
+
+  const handleTaskDelete = async (task) => {
+    if (task.series_id) {
+      setRecurrencePrompt({ task, action: 'delete' })
+      return
+    }
+    if (!window.confirm(`Remove “${task.name}” from your task list?`)) return
+    await deleteTask(task)
+  }
+
+  const handleRecurrenceScope = (applyToSeries) => {
+    const prompt = recurrencePrompt
+    if (!prompt) return
+    setRecurrencePrompt(null)
+    if (prompt.action === 'edit') {
+      openEditTask(prompt.task, applyToSeries)
+    } else {
+      void deleteTask(prompt.task, applyToSeries, prompt.fromCalendar)
+    }
   }
 
   const handleAvailabilitySubmit = async (event) => {
@@ -965,28 +1061,19 @@ function App() {
     setDragOverDate(null)
     if (!taskToDelete?.task_id) return
 
-    const taskName = taskToDelete.task || 'this task'
+    const task = tasks.find((item) => item.id === taskToDelete.task_id)
+    if (task?.series_id) {
+      setRecurrencePrompt({ task, action: 'delete', fromCalendar: true })
+      return
+    }
+
+    const taskName = task?.name || taskToDelete.task || 'this task'
     const confirmed = window.confirm(`Remove “${taskName}” from your task list?`)
     if (!confirmed) {
       return
     }
 
-    await runAction(`delete-task-${taskToDelete.task_id}`, async () => {
-      try {
-        const result = await api.deleteTask(taskToDelete.task_id)
-        if (selectedTaskDetails?.task_id === taskToDelete.task_id) {
-          setSelectedTaskDetails(null)
-        }
-        setTrashFeedback('success')
-        setStatusMessage(result.message)
-        setTimeout(() => setTrashFeedback(null), 2500)
-        await refreshDashboard()
-      } catch (deleteError) {
-        setTrashFeedback('error')
-        setTimeout(() => setTrashFeedback(null), 3000)
-        throw deleteError
-      }
-    })
+    await deleteTask(task || { id: taskToDelete.task_id }, false, true)
   }
 
   const handleDragLeave = () => {
@@ -1419,6 +1506,63 @@ function App() {
         </div>
       ) : null}
 
+      {recurrencePrompt ? (
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="recurrence-scope-title">
+          <div className="modal-card">
+            <div className="panel-heading">
+              <div>
+                <p className="eyebrow">{recurrencePrompt.action === 'edit' ? 'EDIT RECURRING TASK' : 'DELETE RECURRING TASK'}</p>
+                <h2 id="recurrence-scope-title">Choose what to {recurrencePrompt.action}</h2>
+              </div>
+              <button
+                className="icon-button"
+                type="button"
+                aria-label="Close dialog"
+                onClick={() => setRecurrencePrompt(null)}
+                disabled={Boolean(busy)}
+              >
+                ×
+              </button>
+            </div>
+            <p className="panel-desc">
+              {recurrencePrompt.task.completed && recurrencePrompt.action === 'delete'
+                ? `Completed occurrence ${recurrencePrompt.task.occurrence_date || ''} will remain in history.`
+                : `${recurrencePrompt.task.name} · occurrence of ${recurrencePrompt.task.occurrence_date || 'this series'}`}
+            </p>
+            <div className="modal-actions recurrence-scope-actions">
+              {!(recurrencePrompt.task.completed && recurrencePrompt.action === 'delete') && (
+                <button
+                  className={recurrencePrompt.action === 'delete' ? 'button button-danger-quiet' : 'button button-quiet'}
+                  type="button"
+                  onClick={() => handleRecurrenceScope(false)}
+                  disabled={Boolean(busy)}
+                >
+                  {recurrencePrompt.action === 'delete' ? 'Delete this occurrence' : 'Edit this occurrence'}
+                </button>
+              )}
+              <button
+                className={recurrencePrompt.action === 'delete' ? 'button button-danger-quiet' : 'button button-primary'}
+                type="button"
+                onClick={() => handleRecurrenceScope(true)}
+                disabled={Boolean(busy)}
+              >
+                {recurrencePrompt.action === 'delete'
+                  ? recurrencePrompt.task.completed ? 'Delete future occurrences' : 'Delete this and future'
+                  : 'Edit this and future'}
+              </button>
+            </div>
+            <button
+              className="button button-quiet"
+              type="button"
+              onClick={() => setRecurrencePrompt(null)}
+              disabled={Boolean(busy)}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       {/* Modal Dialog for In-Place Task Editing */}
       {editingTask ? (
         <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="edit-task-title">
@@ -1432,7 +1576,7 @@ function App() {
                 className="icon-button"
                 type="button"
                 aria-label="Close edit dialog"
-                onClick={() => { setEditingTask(null); setError(''); }}
+                onClick={() => { setEditingTask(null); setEditingSeries(false); setError(''); }}
                 disabled={Boolean(busy)}
               >
                 ×
@@ -1514,18 +1658,28 @@ function App() {
                   onChange={(e) => setEditTaskForm({ ...editTaskForm, notes: e.target.value })}
                 />
               </label>
+              {editingTask.series_id && !editingSeries ? (
+                <p className="field-hint">Only this occurrence will be changed. Completed history and the rest of the series will stay unchanged.</p>
+              ) : (
+                <RecurrenceFields
+                  form={editTaskForm}
+                  setForm={setEditTaskForm}
+                  disabled={Boolean(busy)}
+                  locked={editingSeries}
+                />
+              )}
               <div className="modal-actions">
                 <button
                   className="button button-primary"
                   type="submit"
                   disabled={Boolean(busy)}
                 >
-                  {busy === 'edit-task' ? 'Saving changes…' : 'Save changes'}
+                  {busy === 'edit-task' ? 'Saving changes…' : editingSeries ? 'Save series changes' : 'Save changes'}
                 </button>
                 <button
                   className="button button-quiet"
                   type="button"
-                  onClick={() => { setEditingTask(null); setError(''); }}
+                  onClick={() => { setEditingTask(null); setEditingSeries(false); setError(''); }}
                   disabled={Boolean(busy)}
                 >
                   Cancel

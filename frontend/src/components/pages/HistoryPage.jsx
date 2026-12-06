@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react'
 import { formatMinutes } from '../../utils/helpers'
-import { CalendarIcon, CheckIcon, ClockIcon, NotesIcon } from '../Icons'
+import { CalendarIcon, CheckIcon, ClockIcon, NotesIcon, RepeatIcon } from '../Icons'
 
 function formatCompletionTime(isoString) {
   if (!isoString) return ''
@@ -165,6 +165,11 @@ export function HistoryPage({
                       <div className="history-task-details">
                         <div className="history-task-title-row">
                           <strong className="history-task-title">{task.name}</strong>
+                          {task.series_id && (
+                            <span className="recurrence-indicator" title="Recurring occurrence">
+                              <RepeatIcon size={12} /> {task.occurrence_date}
+                            </span>
+                          )}
                           {task.completed_at && (
                             <span className="history-completion-time" title={task.completed_at}>
                               <ClockIcon size={12} />

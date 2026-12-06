@@ -1,7 +1,9 @@
-from pathlib import Path
+import logging
 import os
+from datetime import timedelta
+from pathlib import Path
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -14,12 +16,14 @@ from routes.readiness import router as readiness_router
 from routes.settings import router as settings_router
 from routes.tasks import router as tasks_router
 from services import auth
+from services import db
 from services.limiter import limiter, rate_limit_exceeded_handler
-from services.scheduler import generate_schedule_payload
+from services.scheduler import _local_now, generate_schedule_payload
 from services.state import UserState, get_user_state
 from slowapi.errors import RateLimitExceeded
 
 app = FastAPI(title="Chronos", version="1.0.0")
+logger = logging.getLogger(__name__)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
 
@@ -85,4 +89,19 @@ def favicon():
 
 @app.get("/schedule")
 def generate_schedule(date: str | None = None, user_state: UserState = Depends(get_user_state)):
+    planning_start = _local_now().date()
+    try:
+        db.materialize_recurring_occurrences(
+            user_id=user_state.user_id,
+            planning_start=planning_start,
+            horizon_end=planning_start + timedelta(days=6),
+            db_path=user_state.db_path,
+        )
+        user_state = UserState.load(user_id=user_state.user_id, db_path=user_state.db_path)
+    except Exception as exc:
+        logger.error("Database error materializing recurring tasks for schedule: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail="Database error: An internal database error occurred.",
+        ) from exc
     return generate_schedule_payload(target_date_str=date, user_state=user_state)

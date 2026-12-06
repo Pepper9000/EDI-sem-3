@@ -1,11 +1,18 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from models.schemas import RescheduleTaskRequest, Task, TaskCompletionRequest, UpdateTaskRequest
+from models.schemas import (
+    RescheduleTaskRequest,
+    Task,
+    TaskCompletionRequest,
+    UpdateTaskRequest,
+    UpdateTaskSeriesRequest,
+)
 from services import db
-from services.scheduler import validate_task_reschedule, validate_task_update_placement
+from services.recurrence import occurrence_dates, occurrence_index
+from services.scheduler import _local_now, validate_task_reschedule, validate_task_update_placement
 from services.state import UserState, get_user_state
 
 logger = logging.getLogger(__name__)
@@ -16,20 +23,58 @@ router = APIRouter()
 def add_task(task: Task, user_state: UserState = Depends(get_user_state)):
     task.id = None
     try:
-        db.add_task(task, user_id=user_state.user_id, db_path=user_state.db_path)
+        if task.recurrence is not None:
+            if task.completed:
+                raise HTTPException(status_code=400, detail="A recurring series must start with an active task.")
+            start_date = _local_now().date()
+            db.create_task_series(
+                task,
+                task.recurrence,
+                start_date=start_date,
+                user_id=user_state.user_id,
+                db_path=user_state.db_path,
+            )
+            task = db.get_task(task.id, user_id=user_state.user_id, db_path=user_state.db_path)
+            if task is None:
+                raise RuntimeError("The first recurring task occurrence could not be loaded.")
+        else:
+            db.add_task(task, user_id=user_state.user_id, db_path=user_state.db_path)
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
-        logger.error("Database error adding task: %s", exc)
+        logger.error("Database error adding task or recurrence series: %s", exc)
         raise HTTPException(
             status_code=500,
             detail="Database error: An internal database error occurred.",
         ) from exc
     user_state.tasks.append(task)
-    return {"message": "Task added successfully", "task": task}
+    return {
+        "message": "Recurring task series added successfully" if task.series_id else "Task added successfully",
+        "task": task,
+        "series_id": task.series_id,
+    }
 
 
 @router.get("/tasks")
 def get_tasks(user_state: UserState = Depends(get_user_state)):
-    return user_state.tasks
+    planning_start = _local_now().date()
+    try:
+        db.materialize_recurring_occurrences(
+            user_id=user_state.user_id,
+            planning_start=planning_start,
+            horizon_end=planning_start + timedelta(days=6),
+            db_path=user_state.db_path,
+        )
+        refreshed_state = UserState.load(user_id=user_state.user_id, db_path=user_state.db_path)
+    except Exception as exc:
+        logger.error("Database error materializing recurring tasks: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail="Database error: An internal database error occurred.",
+        ) from exc
+    return refreshed_state.tasks
 
 
 @router.get("/tasks/history")
@@ -73,6 +118,61 @@ def update_task(task_id: int, request: UpdateTaskRequest, user_state: UserState 
         notes=request.notes,
     )
 
+    if request.recurrence is not None:
+        if existing_task.series_id is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="Update recurrence settings through the future-series edit operation.",
+            )
+        if existing_task.completed or new_completed:
+            raise HTTPException(status_code=409, detail="A completed task cannot be converted to a recurring series.")
+        start_date = _local_now().date()
+        first_occurrence = next(
+            occurrence_dates(
+                request.recurrence,
+                start_date,
+                start_date,
+                start_date + timedelta(days=6),
+            ),
+            None,
+        )
+        placement = user_state.manual_placements.get(task_id)
+        if placement and first_occurrence and placement["date"] != first_occurrence[0]:
+            raise HTTPException(
+                status_code=409,
+                detail="A manually placed task can only become recurring when its placement matches the first occurrence date.",
+            )
+        try:
+            series_id = db.convert_task_to_series(
+                updated_task,
+                request.recurrence,
+                start_date=start_date,
+                user_id=user_state.user_id,
+                db_path=user_state.db_path,
+            )
+            if series_id is None:
+                raise HTTPException(status_code=404, detail="Task not found or no longer active")
+            persisted_task = db.get_task(task_id, user_id=user_state.user_id, db_path=user_state.db_path)
+            if persisted_task is None:
+                raise RuntimeError("The converted recurring task could not be loaded.")
+        except HTTPException:
+            raise
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.error("Database error converting task to recurring series: %s", exc)
+            raise HTTPException(
+                status_code=500,
+                detail="Database error: An internal database error occurred.",
+            ) from exc
+        user_state.tasks = [task for task in user_state.tasks if task.id != task_id]
+        user_state.tasks.append(persisted_task)
+        return {
+            "message": "Task converted to recurring series successfully",
+            "task": persisted_task,
+            "series_id": series_id,
+        }
+
     try:
         db.update_task(updated_task, user_id=user_state.user_id, db_path=user_state.db_path)
     except Exception as exc:
@@ -94,6 +194,84 @@ def update_task(task_id: int, request: UpdateTaskRequest, user_state: UserState 
         user_state.manual_placements.pop(task_id, None)
 
     return {"message": "Task updated successfully", "task": existing_task}
+
+
+@router.put("/tasks/{task_id}/series")
+def update_task_series(
+    task_id: int,
+    request: UpdateTaskSeriesRequest,
+    user_state: UserState = Depends(get_user_state),
+):
+    existing_task = next((task for task in user_state.tasks if task.id == task_id), None)
+    if existing_task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    if existing_task.series_id is None:
+        raise HTTPException(status_code=409, detail="Task does not belong to a recurring series.")
+
+    start_date = _local_now().date()
+    task = Task(
+        id=task_id,
+        name=request.name,
+        difficulty=request.difficulty,
+        duration=request.duration,
+        importance=request.importance,
+        deadline=request.deadline,
+        completed=existing_task.completed,
+        completed_at=existing_task.completed_at,
+        notes=request.notes,
+    )
+    for occurrence in user_state.tasks:
+        if (
+            occurrence.series_id != existing_task.series_id
+            or occurrence.completed
+            or occurrence.occurrence_date is None
+            or occurrence.occurrence_date < _local_now().date()
+        ):
+            continue
+        occurrence_order = occurrence_index(
+            request.recurrence,
+            start_date,
+            occurrence.occurrence_date,
+        )
+        if occurrence_order is None:
+            continue
+        occurrence_deadline = request.deadline if occurrence_order == 0 else occurrence.occurrence_date
+        is_valid, conflict_reason = validate_task_update_placement(
+            task_id=occurrence.id,
+            new_duration=request.duration,
+            new_deadline=occurrence_deadline,
+            user_state=user_state,
+        )
+        if not is_valid:
+            raise HTTPException(status_code=409, detail=conflict_reason)
+
+    try:
+        updated = db.update_task_series(
+            task,
+            request.recurrence,
+            planning_start=_local_now().date(),
+            user_id=user_state.user_id,
+            db_path=user_state.db_path,
+        )
+        if not updated:
+            raise HTTPException(status_code=404, detail="Recurring task series not found")
+        persisted_task = db.get_task(task_id, user_id=user_state.user_id, db_path=user_state.db_path)
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("Database error updating recurring task series: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail="Database error: An internal database error occurred.",
+        ) from exc
+
+    return {
+        "message": "Recurring task series updated successfully",
+        "task": persisted_task,
+        "series_id": existing_task.series_id,
+    }
 
 
 @router.patch("/tasks/{task_id}/completion")
@@ -154,6 +332,11 @@ def delete_task(task_id: int, user_state: UserState = Depends(get_user_state)):
     for index, task in enumerate(user_state.tasks):
         if task.id == task_id:
             try:
+                if task.series_id is not None and task.completed:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Completed occurrences are preserved in task history and cannot be deleted.",
+                    )
                 deleted = db.delete_task(task_id, user_id=user_state.user_id, db_path=user_state.db_path)
                 if not deleted:
                     raise HTTPException(status_code=404, detail="Task not found")
@@ -169,6 +352,38 @@ def delete_task(task_id: int, user_state: UserState = Depends(get_user_state)):
             user_state.manual_placements.pop(task_id, None)
             return {"message": f"Task {task_id} deleted successfully"}
     raise HTTPException(status_code=404, detail="Task not found")
+
+
+@router.delete("/tasks/{task_id}/series")
+def delete_task_series(task_id: int, user_state: UserState = Depends(get_user_state)):
+    try:
+        series_id = db.delete_task_series(
+            task_id,
+            planning_start=_local_now().date(),
+            user_id=user_state.user_id,
+            db_path=user_state.db_path,
+        )
+        if series_id is None:
+            raise HTTPException(status_code=404, detail="Recurring task series not found")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("Database error deleting recurring task series: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail="Database error: An internal database error occurred.",
+        ) from exc
+
+    user_state.tasks = [
+        task for task in user_state.tasks
+        if task.series_id != series_id
+        or task.completed
+        or (task.occurrence_date is not None and task.occurrence_date < _local_now().date())
+    ]
+    return {
+        "message": "Future recurring task occurrences deleted; completed history was preserved.",
+        "series_id": series_id,
+    }
 
 
 @router.post("/tasks/{task_id}/reschedule")

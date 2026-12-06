@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react'
-import { ZapIcon, BanIcon, CoffeeIcon, CheckIcon, AlertIcon, PinIcon, TrashIcon, CloseIcon } from '../Icons'
+import { ZapIcon, BanIcon, CoffeeIcon, CheckIcon, AlertIcon, PinIcon, TrashIcon, CloseIcon, RepeatIcon } from '../Icons'
 import { getTaskDeadlineDisplay } from '../../utils/deadlineWarnings'
 import {
   GRID_START_HOUR,
@@ -520,7 +520,10 @@ export function CalendarPage({
                             </div>
                           </div>
 
-                          <strong className="task-block-name">{task.task}</strong>
+                          <strong className="task-block-name">
+                            {task.task}
+                            {task.series_id && <RepeatIcon size={12} className="recurrence-icon" aria-label="Recurring occurrence" />}
+                          </strong>
 
                           {isSplit && (
                             <span className="task-part-badge">{partLabel} ({task.duration}m of {task.total_duration}m)</span>

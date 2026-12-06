@@ -1,10 +1,46 @@
 from datetime import date as dt_date, time as dt_time
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 date = dt_date
 time = dt_time
+
+
+class TaskRecurrence(BaseModel):
+    frequency: Literal["daily", "weekly", "custom"] = "daily"
+    interval_value: int = Field(default=1, ge=1, le=365)
+    interval_unit: Literal["days", "weeks"] = "days"
+    weekdays: list[int] = Field(default_factory=list)
+    end_condition: Literal["never", "date", "count"] = "never"
+    end_date: dt_date | None = None
+    max_occurrences: int | None = Field(default=None, ge=1, le=10000)
+
+    @model_validator(mode="after")
+    def validate_recurrence(self) -> "TaskRecurrence":
+        if len(set(self.weekdays)) != len(self.weekdays) or any(
+            weekday not in range(7) for weekday in self.weekdays
+        ):
+            raise ValueError("Weekdays must be unique values from 0 (Monday) to 6 (Sunday).")
+        if self.frequency == "daily" and (
+            self.interval_value != 1 or self.interval_unit != "days" or self.weekdays
+        ):
+            raise ValueError("Daily recurrence uses a one-day interval and no weekday selection.")
+        if self.frequency == "weekly" and (
+            self.interval_value != 1 or self.interval_unit != "weeks" or not self.weekdays
+        ):
+            raise ValueError("Weekly recurrence requires one or more weekdays.")
+        if self.frequency == "custom" and self.weekdays:
+            raise ValueError("Custom interval recurrence is anchored to its start date, not selected weekdays.")
+        if self.end_condition == "date" and self.end_date is None:
+            raise ValueError("An end date is required for date-limited recurrence.")
+        if self.end_condition != "date" and self.end_date is not None:
+            raise ValueError("An end date is only valid for date-limited recurrence.")
+        if self.end_condition == "count" and self.max_occurrences is None:
+            raise ValueError("A maximum occurrence count is required for count-limited recurrence.")
+        if self.end_condition != "count" and self.max_occurrences is not None:
+            raise ValueError("A maximum occurrence count is only valid for count-limited recurrence.")
+        return self
 
 
 class Task(BaseModel):
@@ -17,6 +53,14 @@ class Task(BaseModel):
     completed: bool = False
     completed_at: str | None = None
     notes: str | None = Field(default=None, max_length=500)
+    series_id: int | None = None
+    occurrence_id: str | None = None
+    occurrence_date: dt_date | None = None
+    occurrence_status: Literal["active", "completed", "skipped", "deleted"] = "active"
+    recurrence: TaskRecurrence | None = None
+    recurrence_start_date: dt_date | None = None
+    recurrence_first_deadline: dt_date | None = None
+    recurrence_deadline_behavior: Literal["first_only_then_occurrence_date"] | None = None
 
 
 class UpdateTaskRequest(BaseModel):
@@ -28,6 +72,11 @@ class UpdateTaskRequest(BaseModel):
     deadline: dt_date | None = None
     completed: bool | None = None
     notes: str | None = Field(default=None, max_length=500)
+    recurrence: TaskRecurrence | None = None
+
+
+class UpdateTaskSeriesRequest(UpdateTaskRequest):
+    recurrence: TaskRecurrence
 
 
 class TaskCompletionRequest(BaseModel):

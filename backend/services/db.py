@@ -4,8 +4,10 @@ from pathlib import Path
 import sqlite3
 from typing import Any
 from datetime import date, datetime, time as dt_time, timedelta, timezone
+from uuid import NAMESPACE_URL, uuid5
 
-from models.schemas import Availability, DailyCheckIn, Feedback, Task, TimeBlock, WearableData
+from models.schemas import Availability, DailyCheckIn, Feedback, Task, TaskRecurrence, TimeBlock, WearableData
+from services.recurrence import occurrence_dates, occurrence_index
 
 LEGACY_OWNER_ID = 1
 
@@ -364,6 +366,16 @@ def init_db(db_path: Path | str | None = None) -> None:
                 conn.execute("ALTER TABLE tasks ADD COLUMN completed_at TEXT DEFAULT NULL;")
             if "notes" not in task_cols:
                 conn.execute("ALTER TABLE tasks ADD COLUMN notes TEXT DEFAULT NULL;")
+            if "series_id" not in task_cols:
+                conn.execute("ALTER TABLE tasks ADD COLUMN series_id INTEGER;")
+            if "occurrence_id" not in task_cols:
+                conn.execute("ALTER TABLE tasks ADD COLUMN occurrence_id TEXT;")
+            if "occurrence_date" not in task_cols:
+                conn.execute("ALTER TABLE tasks ADD COLUMN occurrence_date TEXT;")
+            if "occurrence_status" not in task_cols:
+                conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN occurrence_status TEXT NOT NULL DEFAULT 'active';"
+                )
 
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS manual_placements (
@@ -373,6 +385,41 @@ def init_db(db_path: Path | str | None = None) -> None:
                     FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
                 );
             """)
+
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS recurrence_series (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    frequency TEXT NOT NULL CHECK(frequency IN ('daily', 'weekly', 'custom')),
+                    interval_value INTEGER NOT NULL CHECK(interval_value BETWEEN 1 AND 365),
+                    interval_unit TEXT NOT NULL CHECK(interval_unit IN ('days', 'weeks')),
+                    weekdays TEXT NOT NULL DEFAULT '[]',
+                    start_date TEXT NOT NULL,
+                    end_condition TEXT NOT NULL CHECK(end_condition IN ('never', 'date', 'count')),
+                    end_date TEXT,
+                    max_occurrences INTEGER,
+                    deadline_behavior TEXT NOT NULL DEFAULT 'first_only_then_occurrence_date',
+                    first_deadline TEXT,
+                    template_name TEXT NOT NULL,
+                    template_difficulty INTEGER NOT NULL CHECK(template_difficulty BETWEEN 1 AND 5),
+                    template_duration INTEGER NOT NULL CHECK(template_duration > 0),
+                    template_importance INTEGER NOT NULL CHECK(template_importance BETWEEN 1 AND 5),
+                    template_notes TEXT,
+                    active INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );
+            """)
+
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_occurrence_date "
+                "ON tasks(series_id, occurrence_date) WHERE series_id IS NOT NULL;"
+            )
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_occurrence_id "
+                "ON tasks(occurrence_id) WHERE occurrence_id IS NOT NULL;"
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_recurrence_series_user_active ON recurrence_series(user_id, active);")
 
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS availability (
@@ -474,6 +521,174 @@ def init_db(db_path: Path | str | None = None) -> None:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_readiness_user_date ON readiness_checkins(user_id, date);")
     finally:
         conn.close()
+
+
+def _series_recurrence(row: sqlite3.Row) -> TaskRecurrence:
+    return TaskRecurrence(
+        frequency=row["frequency"],
+        interval_value=row["interval_value"],
+        interval_unit=row["interval_unit"],
+        weekdays=json.loads(row["weekdays"]),
+        end_condition=row["end_condition"],
+        end_date=date.fromisoformat(row["end_date"]) if row["end_date"] else None,
+        max_occurrences=row["max_occurrences"],
+    )
+
+
+def _series_values(
+    task: Task,
+    recurrence: TaskRecurrence,
+    start_date: date,
+    user_id: int,
+) -> tuple[Any, ...]:
+    if recurrence.end_condition == "date" and recurrence.end_date < start_date:
+        raise ValueError("Recurrence end date cannot be before its first occurrence date.")
+    return (
+        user_id,
+        recurrence.frequency,
+        recurrence.interval_value,
+        recurrence.interval_unit,
+        json.dumps(sorted(recurrence.weekdays)),
+        str(start_date),
+        recurrence.end_condition,
+        str(recurrence.end_date) if recurrence.end_date else None,
+        recurrence.max_occurrences,
+        str(task.deadline) if task.deadline else None,
+        task.name,
+        task.difficulty,
+        task.duration,
+        task.importance,
+        task.notes,
+    )
+
+
+def _occurrence_identifier(user_id: int, series_id: int, occurrence_date: date) -> str:
+    return str(uuid5(NAMESPACE_URL, f"dayplan:{user_id}:{series_id}:{occurrence_date.isoformat()}"))
+
+
+def _materialize_series(
+    conn: sqlite3.Connection,
+    series: sqlite3.Row,
+    first_date: date,
+    last_date: date,
+) -> int:
+    rule = _series_recurrence(series)
+    series_start = date.fromisoformat(series["start_date"])
+    created = 0
+    for occurrence_date, index in occurrence_dates(rule, series_start, first_date, last_date):
+        deadline = (
+            series["first_deadline"] if index == 0 else str(occurrence_date)
+        )
+        cursor = conn.execute(
+            """
+            INSERT INTO tasks (
+                user_id, name, difficulty, duration, importance, deadline, completed,
+                completed_at, notes, series_id, occurrence_id, occurrence_date, occurrence_status
+            )
+            VALUES (?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?, ?, 'active')
+            ON CONFLICT(series_id, occurrence_date) WHERE series_id IS NOT NULL DO NOTHING
+            """,
+            (
+                series["user_id"],
+                series["template_name"],
+                series["template_difficulty"],
+                series["template_duration"],
+                series["template_importance"],
+                deadline,
+                series["template_notes"],
+                series["id"],
+                _occurrence_identifier(series["user_id"], series["id"], occurrence_date),
+                str(occurrence_date),
+            ),
+        )
+        created += cursor.rowcount
+    return created
+
+
+def materialize_recurring_occurrences(
+    user_id: int,
+    planning_start: date,
+    horizon_end: date,
+    db_path: Path | str | None = None,
+) -> int:
+    """Create missing occurrences only in the requested date range and expire missed work."""
+    init_db(db_path)
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            conn.execute(
+                """
+                DELETE FROM manual_placements
+                WHERE task_id IN (
+                    SELECT id FROM tasks
+                    WHERE user_id = ? AND series_id IS NOT NULL
+                      AND occurrence_status = 'active' AND completed = 0
+                      AND occurrence_date < ?
+                )
+                """,
+                (user_id, str(planning_start)),
+            )
+            conn.execute(
+                """
+                UPDATE tasks
+                SET occurrence_status = 'skipped'
+                WHERE user_id = ? AND series_id IS NOT NULL
+                  AND occurrence_status = 'active' AND completed = 0
+                  AND occurrence_date < ?
+                """,
+                (user_id, str(planning_start)),
+            )
+            series_rows = conn.execute(
+                """
+                SELECT * FROM recurrence_series
+                WHERE user_id = ? AND active = 1
+                ORDER BY id
+                """,
+                (user_id,),
+            ).fetchall()
+            return sum(
+                _materialize_series(conn, series, planning_start, horizon_end)
+                for series in series_rows
+            )
+    finally:
+        conn.close()
+
+
+def _task_from_row(row: sqlite3.Row) -> Task:
+    series_id = row["series_id"]
+    recurrence = None
+    recurrence_start_date = None
+    deadline_behavior = None
+    if series_id is not None and row["frequency"] is not None:
+        recurrence = _series_recurrence(row)
+        recurrence_start_date = date.fromisoformat(row["recurrence_start_date"])
+        recurrence_first_deadline = (
+            date.fromisoformat(row["recurrence_first_deadline"])
+            if row["recurrence_first_deadline"]
+            else None
+        )
+        deadline_behavior = row["deadline_behavior"]
+    else:
+        recurrence_first_deadline = None
+    return Task(
+        id=row["id"],
+        name=row["name"],
+        difficulty=row["difficulty"],
+        duration=row["duration"],
+        importance=row["importance"],
+        deadline=date.fromisoformat(row["deadline"]) if row["deadline"] else None,
+        completed=bool(row["completed"]),
+        completed_at=row["completed_at"],
+        notes=row["notes"],
+        series_id=series_id,
+        occurrence_id=row["occurrence_id"],
+        occurrence_date=date.fromisoformat(row["occurrence_date"]) if row["occurrence_date"] else None,
+        occurrence_status=row["occurrence_status"],
+        recurrence=recurrence,
+        recurrence_start_date=recurrence_start_date,
+        recurrence_first_deadline=recurrence_first_deadline,
+        recurrence_deadline_behavior=deadline_behavior,
+    )
 
 
 def create_user(
@@ -610,25 +825,22 @@ def load_all(db_path: Path | str | None = None, user_id: int = LEGACY_OWNER_ID) 
     try:
         # Load tasks for user
         cursor = conn.execute(
-            "SELECT id, name, difficulty, duration, importance, deadline, completed, completed_at, notes FROM tasks WHERE user_id = ? ORDER BY id",
+            """
+            SELECT t.id, t.name, t.difficulty, t.duration, t.importance, t.deadline,
+                   t.completed, t.completed_at, t.notes, t.series_id, t.occurrence_id,
+                   t.occurrence_date, t.occurrence_status,
+                   s.frequency, s.interval_value, s.interval_unit, s.weekdays,
+                   s.end_condition, s.end_date, s.max_occurrences,
+                   s.start_date AS recurrence_start_date, s.first_deadline AS recurrence_first_deadline,
+                   s.deadline_behavior
+            FROM tasks t
+            LEFT JOIN recurrence_series s ON s.id = t.series_id AND s.user_id = t.user_id
+            WHERE t.user_id = ? AND t.occurrence_status IN ('active', 'completed')
+            ORDER BY t.id
+            """,
             (user_id,),
         )
-        tasks: list[Task] = []
-        for row in cursor.fetchall():
-            d_val = date.fromisoformat(row["deadline"]) if row["deadline"] else None
-            tasks.append(
-                Task(
-                    id=row["id"],
-                    name=row["name"],
-                    difficulty=row["difficulty"],
-                    duration=row["duration"],
-                    importance=row["importance"],
-                    deadline=d_val,
-                    completed=bool(row["completed"]),
-                    completed_at=row["completed_at"] if "completed_at" in row.keys() else None,
-                    notes=row["notes"] if "notes" in row.keys() else None,
-                )
-            )
+        tasks = [_task_from_row(row) for row in cursor.fetchall()]
 
         # Load manual_placements for user's tasks
         cursor = conn.execute(
@@ -636,7 +848,7 @@ def load_all(db_path: Path | str | None = None, user_id: int = LEGACY_OWNER_ID) 
             SELECT m.task_id, m.date, m.start_time
             FROM manual_placements m
             JOIN tasks t ON m.task_id = t.id
-            WHERE t.user_id = ?
+            WHERE t.user_id = ? AND t.occurrence_status IN ('active', 'completed')
             """,
             (user_id,),
         )
@@ -859,6 +1071,233 @@ def add_task(task: Task, user_id: int = LEGACY_OWNER_ID, db_path: Path | str | N
         conn.close()
 
 
+def create_task_series(
+    task: Task,
+    recurrence: TaskRecurrence,
+    start_date: date,
+    user_id: int = LEGACY_OWNER_ID,
+    db_path: Path | str | None = None,
+) -> int:
+    init_db(db_path)
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO recurrence_series (
+                    user_id, frequency, interval_value, interval_unit, weekdays, start_date,
+                    end_condition, end_date, max_occurrences, first_deadline, template_name,
+                    template_difficulty, template_duration, template_importance, template_notes
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                _series_values(task, recurrence, start_date, user_id),
+            )
+            series_id = cursor.lastrowid
+            series = conn.execute(
+                "SELECT * FROM recurrence_series WHERE id = ? AND user_id = ?",
+                (series_id, user_id),
+            ).fetchone()
+            if series is None:
+                raise RuntimeError("Recurring task series was not persisted.")
+
+            _materialize_series(conn, series, start_date, start_date + timedelta(days=6))
+            first_occurrence = conn.execute(
+                """
+                SELECT id, occurrence_id, occurrence_date FROM tasks
+                WHERE series_id = ? AND user_id = ?
+                ORDER BY occurrence_date, id
+                LIMIT 1
+                """,
+                (series_id, user_id),
+            ).fetchone()
+            if first_occurrence is None:
+                raise RuntimeError("Recurring task series did not produce an occurrence in its initial horizon.")
+            task.id = first_occurrence["id"]
+            task.series_id = series_id
+            task.occurrence_id = first_occurrence["occurrence_id"]
+            task.occurrence_date = date.fromisoformat(first_occurrence["occurrence_date"])
+            task.occurrence_status = "active"
+            task.recurrence = recurrence
+            task.recurrence_start_date = start_date
+            task.recurrence_deadline_behavior = "first_only_then_occurrence_date"
+            return series_id
+    finally:
+        conn.close()
+
+
+def convert_task_to_series(
+    task: Task,
+    recurrence: TaskRecurrence,
+    start_date: date,
+    user_id: int = LEGACY_OWNER_ID,
+    db_path: Path | str | None = None,
+) -> int | None:
+    init_db(db_path)
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            existing = conn.execute(
+                """
+                SELECT id FROM tasks
+                WHERE id = ? AND user_id = ? AND completed = 0 AND series_id IS NULL
+                """,
+                (task.id, user_id),
+            ).fetchone()
+            if existing is None:
+                return None
+            cursor = conn.execute(
+                """
+                INSERT INTO recurrence_series (
+                    user_id, frequency, interval_value, interval_unit, weekdays, start_date,
+                    end_condition, end_date, max_occurrences, first_deadline, template_name,
+                    template_difficulty, template_duration, template_importance, template_notes
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                _series_values(task, recurrence, start_date, user_id),
+            )
+            series_id = cursor.lastrowid
+            series = conn.execute(
+                "SELECT * FROM recurrence_series WHERE id = ? AND user_id = ?",
+                (series_id, user_id),
+            ).fetchone()
+            first_occurrence = next(
+                occurrence_dates(recurrence, start_date, start_date, start_date + timedelta(days=6)),
+                None,
+            )
+            if series is None or first_occurrence is None:
+                raise RuntimeError("Recurring task series did not produce an occurrence in its initial horizon.")
+            occurrence_date, _ = first_occurrence
+            conn.execute(
+                """
+                UPDATE tasks
+                SET name = ?, difficulty = ?, duration = ?, importance = ?, deadline = ?, notes = ?,
+                    series_id = ?, occurrence_id = ?, occurrence_date = ?, occurrence_status = 'active'
+                WHERE id = ? AND user_id = ?
+                """,
+                (
+                    task.name,
+                    task.difficulty,
+                    task.duration,
+                    task.importance,
+                    str(task.deadline) if task.deadline else None,
+                    task.notes,
+                    series_id,
+                    _occurrence_identifier(user_id, series_id, occurrence_date),
+                    str(occurrence_date),
+                    task.id,
+                    user_id,
+                ),
+            )
+            task.series_id = series_id
+            task.occurrence_id = _occurrence_identifier(user_id, series_id, occurrence_date)
+            task.occurrence_date = occurrence_date
+            task.occurrence_status = "active"
+            task.recurrence = recurrence
+            task.recurrence_start_date = start_date
+            task.recurrence_deadline_behavior = "first_only_then_occurrence_date"
+            _materialize_series(series=series, conn=conn, first_date=start_date, last_date=start_date + timedelta(days=6))
+            return series_id
+    finally:
+        conn.close()
+
+
+def update_task_series(
+    task: Task,
+    recurrence: TaskRecurrence,
+    planning_start: date,
+    user_id: int = LEGACY_OWNER_ID,
+    db_path: Path | str | None = None,
+) -> bool:
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            occurrence = conn.execute(
+                """
+                SELECT series_id FROM tasks
+                WHERE id = ? AND user_id = ? AND series_id IS NOT NULL
+                """,
+                (task.id, user_id),
+            ).fetchone()
+            if occurrence is None:
+                return False
+            series_id = occurrence["series_id"]
+            series = conn.execute(
+                "SELECT * FROM recurrence_series WHERE id = ? AND user_id = ? AND active = 1",
+                (series_id, user_id),
+            ).fetchone()
+            if series is None:
+                return False
+
+            start_date = planning_start
+            values = _series_values(task, recurrence, start_date, user_id)
+            conn.execute(
+                """
+                UPDATE recurrence_series
+                SET frequency = ?, interval_value = ?, interval_unit = ?, weekdays = ?,
+                    start_date = ?, end_condition = ?, end_date = ?, max_occurrences = ?,
+                    first_deadline = ?, template_name = ?, template_difficulty = ?,
+                    template_duration = ?, template_importance = ?, template_notes = ?,
+                    updated_at = datetime('now')
+                WHERE id = ? AND user_id = ?
+                """,
+                (*values[1:6], *values[6:], series_id, user_id),
+            )
+            updated_series = conn.execute(
+                "SELECT * FROM recurrence_series WHERE id = ? AND user_id = ?",
+                (series_id, user_id),
+            ).fetchone()
+            future_occurrences = conn.execute(
+                """
+                SELECT id, occurrence_date FROM tasks
+                WHERE series_id = ? AND user_id = ? AND occurrence_status = 'active'
+                  AND completed = 0 AND occurrence_date >= ?
+                ORDER BY occurrence_date
+                """,
+                (series_id, user_id, str(planning_start)),
+            ).fetchall()
+            rule = _series_recurrence(updated_series)
+            for existing in future_occurrences:
+                occurrence_date = date.fromisoformat(existing["occurrence_date"])
+                index = occurrence_index(rule, start_date, occurrence_date)
+                if index is None:
+                    conn.execute(
+                        "UPDATE tasks SET occurrence_status = 'deleted' WHERE id = ? AND user_id = ?",
+                        (existing["id"], user_id),
+                    )
+                    conn.execute("DELETE FROM manual_placements WHERE task_id = ?", (existing["id"],))
+                    continue
+                deadline = task.deadline if index == 0 else str(occurrence_date)
+                conn.execute(
+                    """
+                    UPDATE tasks
+                    SET name = ?, difficulty = ?, duration = ?, importance = ?, deadline = ?, notes = ?
+                    WHERE id = ? AND user_id = ?
+                    """,
+                    (
+                        task.name,
+                        task.difficulty,
+                        task.duration,
+                        task.importance,
+                        str(deadline) if deadline else None,
+                        task.notes,
+                        existing["id"],
+                        user_id,
+                    ),
+                )
+
+            _materialize_series(
+                conn,
+                updated_series,
+                planning_start,
+                planning_start + timedelta(days=6),
+            )
+            return True
+    finally:
+        conn.close()
+
+
 def update_task(task: Task, user_id: int = LEGACY_OWNER_ID, db_path: Path | str | None = None) -> bool:
     conn = get_connection(db_path)
     try:
@@ -920,12 +1359,22 @@ def set_task_completion(
             if completed:
                 timestamp = completed_at or datetime.now(timezone.utc).isoformat()
                 cursor = conn.execute(
-                    "UPDATE tasks SET completed = 1, completed_at = ? WHERE id = ? AND user_id = ?",
+                    """
+                    UPDATE tasks
+                    SET completed = 1, completed_at = ?,
+                        occurrence_status = CASE WHEN series_id IS NULL THEN occurrence_status ELSE 'completed' END
+                    WHERE id = ? AND user_id = ?
+                    """,
                     (timestamp, task_id, user_id),
                 )
             else:
                 cursor = conn.execute(
-                    "UPDATE tasks SET completed = 0, completed_at = NULL WHERE id = ? AND user_id = ?",
+                    """
+                    UPDATE tasks
+                    SET completed = 0, completed_at = NULL,
+                        occurrence_status = CASE WHEN series_id IS NULL THEN occurrence_status ELSE 'active' END
+                    WHERE id = ? AND user_id = ?
+                    """,
                     (task_id, user_id),
                 )
             if cursor.rowcount == 0:
@@ -944,24 +1393,24 @@ def get_task(task_id: int, user_id: int = LEGACY_OWNER_ID, db_path: Path | str |
     conn = get_connection(db_path)
     try:
         cursor = conn.execute(
-            "SELECT id, name, difficulty, duration, importance, deadline, completed, completed_at, notes FROM tasks WHERE id = ? AND user_id = ?",
+            """
+            SELECT t.id, t.name, t.difficulty, t.duration, t.importance, t.deadline,
+                   t.completed, t.completed_at, t.notes, t.series_id, t.occurrence_id,
+                   t.occurrence_date, t.occurrence_status,
+                   s.frequency, s.interval_value, s.interval_unit, s.weekdays,
+                   s.end_condition, s.end_date, s.max_occurrences,
+                   s.start_date AS recurrence_start_date, s.first_deadline AS recurrence_first_deadline,
+                   s.deadline_behavior
+            FROM tasks t
+            LEFT JOIN recurrence_series s ON s.id = t.series_id AND s.user_id = t.user_id
+            WHERE t.id = ? AND t.user_id = ?
+            """,
             (task_id, user_id),
         )
         row = cursor.fetchone()
         if row is None:
             return None
-        d_val = date.fromisoformat(row["deadline"]) if row["deadline"] else None
-        return Task(
-            id=row["id"],
-            name=row["name"],
-            difficulty=row["difficulty"],
-            duration=row["duration"],
-            importance=row["importance"],
-            deadline=d_val,
-            completed=bool(row["completed"]),
-            completed_at=row["completed_at"] if "completed_at" in row.keys() else None,
-            notes=row["notes"] if "notes" in row.keys() else None,
-        )
+        return _task_from_row(row)
     finally:
         conn.close()
 
@@ -978,10 +1427,18 @@ def get_task_history(
 
         cursor = conn.execute(
             """
-            SELECT id, name, difficulty, duration, importance, deadline, completed, completed_at, notes
-            FROM tasks
-            WHERE user_id = ? AND completed = 1 AND completed_at IS NOT NULL
-            ORDER BY completed_at DESC, id DESC
+            SELECT t.id, t.name, t.difficulty, t.duration, t.importance, t.deadline,
+                   t.completed, t.completed_at, t.notes, t.series_id, t.occurrence_id,
+                   t.occurrence_date, t.occurrence_status,
+                   s.frequency, s.interval_value, s.interval_unit, s.weekdays,
+                   s.end_condition, s.end_date, s.max_occurrences,
+                   s.start_date AS recurrence_start_date, s.first_deadline AS recurrence_first_deadline,
+                   s.deadline_behavior
+            FROM tasks t
+            LEFT JOIN recurrence_series s ON s.id = t.series_id AND s.user_id = t.user_id
+            WHERE t.user_id = ? AND t.completed = 1 AND t.completed_at IS NOT NULL
+              AND t.occurrence_status IN ('active', 'completed')
+            ORDER BY t.completed_at DESC, t.id DESC
             """,
             (user_id,),
         )
@@ -1003,20 +1460,7 @@ def get_task_history(
             if comp_date < cutoff_date:
                 continue
 
-            d_val = date.fromisoformat(row["deadline"]) if row["deadline"] else None
-            history.append(
-                Task(
-                    id=row["id"],
-                    name=row["name"],
-                    difficulty=row["difficulty"],
-                    duration=row["duration"],
-                    importance=row["importance"],
-                    deadline=d_val,
-                    completed=True,
-                    completed_at=comp_at_str,
-                    notes=row["notes"] if "notes" in row.keys() else None,
-                )
-            )
+            history.append(_task_from_row(row))
         return history
     finally:
         conn.close()
@@ -1026,12 +1470,77 @@ def delete_task(task_id: int, user_id: int = LEGACY_OWNER_ID, db_path: Path | st
     conn = get_connection(db_path)
     try:
         with conn:
-            owner_check = conn.execute("SELECT id FROM tasks WHERE id = ? AND user_id = ?", (task_id, user_id)).fetchone()
+            owner_check = conn.execute(
+                "SELECT id, series_id, completed FROM tasks WHERE id = ? AND user_id = ?",
+                (task_id, user_id),
+            ).fetchone()
             if not owner_check:
                 return False
+            if owner_check["series_id"] is not None:
+                if owner_check["completed"]:
+                    return False
+                conn.execute(
+                    "UPDATE tasks SET occurrence_status = 'deleted' WHERE id = ? AND user_id = ?",
+                    (task_id, user_id),
+                )
+                conn.execute("DELETE FROM manual_placements WHERE task_id = ?", (task_id,))
+                return True
             conn.execute("DELETE FROM manual_placements WHERE task_id = ?", (task_id,))
             cursor = conn.execute("DELETE FROM tasks WHERE id = ? AND user_id = ?", (task_id, user_id))
             return cursor.rowcount > 0
+    finally:
+        conn.close()
+
+
+def delete_task_series(
+    task_id: int,
+    planning_start: date,
+    user_id: int = LEGACY_OWNER_ID,
+    db_path: Path | str | None = None,
+) -> int | None:
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            row = conn.execute(
+                """
+                SELECT t.series_id
+                FROM tasks t
+                JOIN recurrence_series s ON s.id = t.series_id AND s.user_id = t.user_id
+                WHERE t.id = ? AND t.user_id = ?
+                """,
+                (task_id, user_id),
+            ).fetchone()
+            if row is None:
+                return None
+            series_id = row["series_id"]
+            conn.execute(
+                """
+                UPDATE recurrence_series
+                SET active = 0, updated_at = datetime('now')
+                WHERE id = ? AND user_id = ?
+                """,
+                (series_id, user_id),
+            )
+            conn.execute(
+                """
+                DELETE FROM manual_placements
+                WHERE task_id IN (
+                    SELECT id FROM tasks
+                    WHERE series_id = ? AND user_id = ? AND completed = 0
+                      AND occurrence_status = 'active' AND occurrence_date >= ?
+                )
+                """,
+                (series_id, user_id, str(planning_start)),
+            )
+            conn.execute(
+                """
+                UPDATE tasks SET occurrence_status = 'deleted'
+                WHERE series_id = ? AND user_id = ? AND completed = 0
+                  AND occurrence_status = 'active' AND occurrence_date >= ?
+                """,
+                (series_id, user_id, str(planning_start)),
+            )
+            return series_id
     finally:
         conn.close()
 
@@ -1040,6 +1549,7 @@ def clear_tasks(user_id: int = LEGACY_OWNER_ID, db_path: Path | str | None = Non
     conn = get_connection(db_path)
     try:
         with conn:
+            conn.execute("DELETE FROM recurrence_series WHERE user_id = ?", (user_id,))
             conn.execute(
                 "DELETE FROM manual_placements WHERE task_id IN (SELECT id FROM tasks WHERE user_id = ?)",
                 (user_id,),

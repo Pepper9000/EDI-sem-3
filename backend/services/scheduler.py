@@ -57,6 +57,15 @@ def validate_task_reschedule(
             0,
         )
 
+    occurrence_date = getattr(task, "occurrence_date", None)
+    if occurrence_date is not None and target_date != occurrence_date:
+        return (
+            False,
+            f"Recurring occurrence can only be placed on its scheduled date ({occurrence_date}).",
+            0,
+            0,
+        )
+
     end_min = start_min + task.duration
     cutoff = state.time_to_minutes(state.end_of_day)
     if end_min > cutoff:
@@ -401,6 +410,18 @@ def _task_key(task: Any) -> tuple[str, int]:
     return ("id", task.id) if getattr(task, "id", None) is not None else ("obj", id(task))
 
 
+def _task_occurrence_metadata(task: Any) -> dict[str, Any]:
+    if getattr(task, "series_id", None) is None:
+        return {}
+    recurrence = getattr(task, "recurrence", None)
+    return {
+        "series_id": task.series_id,
+        "occurrence_id": task.occurrence_id,
+        "occurrence_date": str(task.occurrence_date) if task.occurrence_date else None,
+        "recurrence": recurrence.model_dump(mode="json") if recurrence is not None else None,
+    }
+
+
 def _consume_chunk_interval(
     chunks: list[tuple[int, int]],
     chunk_index: int,
@@ -489,10 +510,7 @@ def _is_edf_set_feasible(
     for task in ordered:
         if task.deadline is None or task.deadline < planning_start:
             return False
-        if task.deadline == planning_start:
-            feasible_d = [planning_start]
-        else:
-            feasible_d = [d for d in horizon_dates if d <= task.deadline]
+        feasible_d = _feasible_dates_for_task(task, horizon_dates, planning_start)
         allocated, sim_chunks = _allocate_in_chunks_sim(task.duration, sim_chunks, feasible_d)
         if allocated < task.duration:
             return False
@@ -513,6 +531,26 @@ def _usable_minutes_for_duration(
         for c_start, c_end in chunks_by_date.get(d, [])
         if (c_end - c_start) >= min_chunk
     )
+
+
+def _feasible_dates_for_task(
+    task: Any,
+    horizon_dates: list[date],
+    planning_start: date,
+) -> list[date]:
+    occurrence_date = getattr(task, "occurrence_date", None)
+    if occurrence_date is not None:
+        return [
+            target_date
+            for target_date in horizon_dates
+            if target_date == occurrence_date
+            and (task.deadline is None or target_date <= task.deadline)
+        ]
+    if task.deadline is None:
+        return list(horizon_dates)
+    if task.deadline < planning_start:
+        return []
+    return [target_date for target_date in horizon_dates if target_date <= task.deadline]
 
 
 def _compute_deadline_status_and_slack(
@@ -625,6 +663,7 @@ def generate_schedule_payload(
             )
             entry = {
                 "task_id": task.id,
+                **_task_occurrence_metadata(task),
                 "task": task.name,
                 "difficulty": task.difficulty,
                 "importance": task.importance,
@@ -784,6 +823,8 @@ def generate_schedule_payload(
         p_start_str = placement.get("start_time")
         if not p_date or not p_start_str or p_date not in horizon_dates:
             continue
+        if task.occurrence_date is not None and p_date != task.occurrence_date:
+            continue
         if task.deadline is not None and p_date > task.deadline:
             continue
         try:
@@ -814,6 +855,7 @@ def generate_schedule_payload(
 
         entry = {
             "task_id": task.id,
+            **_task_occurrence_metadata(task),
             "task": task.name,
             "difficulty": task.difficulty,
             "importance": task.importance,
@@ -873,7 +915,7 @@ def generate_schedule_payload(
             continue
         indiv_slack: int | None = None
         if task.deadline is not None and planning_start <= task.deadline <= horizon_end:
-            feas_d = [d for d in horizon_dates if d <= task.deadline]
+            feas_d = _feasible_dates_for_task(task, horizon_dates, planning_start)
             indiv_slack = _usable_minutes_for_duration(task.duration, initial_chunks_by_date, feas_d)
         d_status, d_slack = _compute_deadline_status_and_slack(
             task=task,
@@ -902,7 +944,7 @@ def generate_schedule_payload(
         elif task.deadline < planning_start:
             indiv_slack_by_key[t_key] = -task.duration
         else:
-            feas_d = [planning_start] if task.deadline == planning_start else [d for d in horizon_dates if d <= task.deadline]
+            feas_d = _feasible_dates_for_task(task, horizon_dates, planning_start)
             indiv_alloc, _ = _allocate_in_chunks_sim(task.duration, initial_chunks_by_date, feas_d)
             usable_cap = _usable_minutes_for_duration(task.duration, initial_chunks_by_date, feas_d)
             if indiv_alloc < task.duration:
@@ -931,7 +973,7 @@ def generate_schedule_payload(
     for item in in_horizon_deadline_scored:
         task = item["task"]
         t_key = _task_key(task)
-        feas_d = [planning_start] if task.deadline == planning_start else [d for d in horizon_dates if d <= task.deadline]
+        feas_d = _feasible_dates_for_task(task, horizon_dates, planning_start)
         up_to_deadline = [p for p in protected_tasks if p.deadline <= task.deadline]
         sim_chunks = {d: list(chunks) for d, chunks in initial_chunks_by_date.items()}
         for p in sorted(
@@ -943,7 +985,7 @@ def generate_schedule_payload(
                 x.id if getattr(x, "id", None) is not None else 0,
             ),
         ):
-            p_feas = [planning_start] if p.deadline == planning_start else [d for d in horizon_dates if d <= p.deadline]
+            p_feas = _feasible_dates_for_task(p, horizon_dates, planning_start)
             _, sim_chunks = _allocate_in_chunks_sim(p.duration, sim_chunks, p_feas)
         if t_key in protected_keys:
             edf_slack_by_key[t_key] = _usable_minutes_for_duration(task.duration, sim_chunks, feas_d)
@@ -998,7 +1040,7 @@ def generate_schedule_payload(
             if _task_key(p) != t_key and _task_key(p) not in handled_keys
         ]
 
-        feasible_dates = [d for d in horizon_dates if task.deadline is None or d <= task.deadline]
+        feasible_dates = _feasible_dates_for_task(task, horizon_dates, planning_start)
         if task.deadline is not None and task.deadline < planning_start:
             candidate_dates = []
         elif task.deadline is not None and task.deadline == planning_start:
@@ -1231,6 +1273,7 @@ def generate_schedule_payload(
 
             day_scheduled_tasks[s_date].append({
                 "task_id": task.id,
+                **_task_occurrence_metadata(task),
                 "task": session_task_name,
                 "original_task_name": task.name,
                 "difficulty": task.difficulty,
@@ -1276,6 +1319,7 @@ def generate_schedule_payload(
                 warning_reason = reason
                 unplaced_entry = {
                     "task_id": task.id,
+                    **_task_occurrence_metadata(task),
                     "task": task.name,
                     "difficulty": task.difficulty,
                     "importance": task.importance,
@@ -1293,6 +1337,7 @@ def generate_schedule_payload(
                 warning_reason = remainder_reason
                 unplaced_entry = {
                     "task_id": task.id,
+                    **_task_occurrence_metadata(task),
                     "task": f"{task.name} (Remainder)",
                     "original_task_name": task.name,
                     "difficulty": task.difficulty,
