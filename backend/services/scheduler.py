@@ -85,7 +85,11 @@ def validate_task_reschedule(
         )
         if target_day:
             for item in target_day["schedule"]:
-                if item.get("type") == "task" and item.get("task_id") != task_id:
+                if (
+                    item.get("type") == "task"
+                    and item.get("is_manual") is True
+                    and item.get("task_id") != task_id
+                ):
                     o_start = item["start_minute"]
                     o_end = item["end_minute"]
                     if start_min < o_end and end_min > o_start:

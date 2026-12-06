@@ -1035,6 +1035,242 @@ def test_manual_placement_is_preserved_and_followed_by_recovery(isolated_client)
     assert breaks[0]["start_time"] == "10:30"
 
 
+def test_manual_placement_reflows_conflicting_automatic_task_deterministically(isolated_client):
+    client, test_db = isolated_client
+    today = FIXED_DATE
+    _, headers = _create_user_headers(test_db, "reflow_single_conflict_user")
+    _add_availability(client, headers, today, "09:00", "13:00")
+    auto_id = _add_task(client, headers, "Conflicting Automatic Work", 60, today)
+    manual_id = _add_task(client, headers, "Fixed Manual Work", 90, today, difficulty=3)
+
+    before = client.get("/schedule", headers=headers)
+    assert before.status_code == 200, before.text
+    original_auto = next(item for item in _scheduled_items(before.json()) if item["task_id"] == auto_id)
+    assert original_auto["start_time"] == "09:00"
+
+    placed = client.post(
+        f"/tasks/{manual_id}/reschedule",
+        json={"date": today.isoformat(), "start_time": "09:00"},
+        headers=headers,
+    )
+    assert placed.status_code == 200, placed.text
+
+    after = client.get("/schedule", headers=headers)
+    assert after.status_code == 200, after.text
+    payload = after.json()
+    scheduled = _scheduled_items(payload)
+    manual = next(item for item in scheduled if item["task_id"] == manual_id)
+    automatic = next(item for item in scheduled if item["task_id"] == auto_id)
+    day = next(day for day in payload["days"] if day["date"] == today.isoformat())
+    recovery = next(item for item in day["schedule"] if item.get("type") == "break")
+
+    assert manual["is_manual"] is True
+    assert (manual["start_time"], manual["end_time"]) == ("09:00", "10:30")
+    assert automatic["is_manual"] is False
+    assert (automatic["start_time"], automatic["end_time"]) == ("10:45", "11:45")
+    assert recovery["start_time"] == "10:30"
+    assert automatic["start_minute"] >= manual["end_minute"]
+
+    repeated = client.post(
+        f"/tasks/{manual_id}/reschedule",
+        json={"date": today.isoformat(), "start_time": "09:00"},
+        headers=headers,
+    )
+    assert repeated.status_code == 200, repeated.text
+    repeated_schedule = client.get("/schedule", headers=headers)
+    assert repeated_schedule.status_code == 200, repeated_schedule.text
+    assert _scheduled_items(repeated_schedule.json()) == scheduled
+
+
+def test_manual_placement_reflows_multiple_overlapping_segments_without_losing_work(isolated_client):
+    client, test_db = isolated_client
+    today = FIXED_DATE
+    _, headers = _create_user_headers(test_db, "reflow_multiple_segments_user")
+    _add_availability(client, headers, today, "09:00", "13:30")
+    auto_id = _add_task(client, headers, "Split Automatic Work", 150, difficulty=3)
+    manual_id = _add_task(client, headers, "Long Fixed Work", 120, difficulty=3)
+
+    before = client.get("/schedule", headers=headers)
+    assert before.status_code == 200, before.text
+    original_segments = [
+        item for item in _scheduled_items(before.json()) if item["task_id"] == auto_id
+    ]
+    assert len(original_segments) == 2
+    assert all(
+        item["start_minute"] < 11 * 60 and item["end_minute"] > 9 * 60
+        for item in original_segments
+    )
+
+    placed = client.post(
+        f"/tasks/{manual_id}/reschedule",
+        json={"date": today.isoformat(), "start_time": "09:00"},
+        headers=headers,
+    )
+    assert placed.status_code == 200, placed.text
+
+    response = client.get("/schedule", headers=headers)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    auto_segments = [
+        item for item in _scheduled_items(payload) if item["task_id"] == auto_id
+    ]
+    unscheduled = next(
+        item for item in payload["unscheduled_tasks"] if item["task_id"] == auto_id
+    )
+    manual = next(
+        item for item in _scheduled_items(payload) if item["task_id"] == manual_id
+    )
+
+    scheduled_duration = sum(item["duration"] for item in auto_segments)
+    assert manual["is_manual"] is True
+    assert all(item["start_minute"] >= manual["end_minute"] for item in auto_segments)
+    assert scheduled_duration + unscheduled["duration"] == 150
+    assert unscheduled["duration"] > 0
+    assert all(item["duration"] >= scheduler.MIN_SESSION_DURATION for item in auto_segments)
+
+
+def test_manual_placement_reports_insufficient_reflow_capacity(isolated_client):
+    client, test_db = isolated_client
+    today = FIXED_DATE
+    tomorrow = today + timedelta(days=1)
+    _, headers = _create_user_headers(test_db, "reflow_insufficient_user")
+    _add_availability(client, headers, today, "09:00", "12:00")
+    auto_id = _add_task(client, headers, "Deadline Automatic Work", 120, tomorrow)
+    manual_id = _add_task(client, headers, "Capacity Consuming Work", 90, today)
+
+    placed = client.post(
+        f"/tasks/{manual_id}/reschedule",
+        json={"date": today.isoformat(), "start_time": "09:00"},
+        headers=headers,
+    )
+    assert placed.status_code == 200, placed.text
+
+    response = client.get("/schedule", headers=headers)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    auto_segments = [
+        item for item in _scheduled_items(payload) if item["task_id"] == auto_id
+    ]
+    unscheduled = next(
+        item for item in payload["unscheduled_tasks"] if item["task_id"] == auto_id
+    )
+    warning = next(
+        item for item in payload["deadline_warnings"] if item["task_id"] == auto_id
+    )
+
+    assert sum(item["duration"] for item in auto_segments) == 75
+    assert unscheduled["duration"] == 45
+    assert unscheduled["scheduled_duration"] == 75
+    assert warning["required_minutes"] == 120
+    assert warning["scheduled_minutes"] == 75
+    assert warning["shortfall_minutes"] == 45
+
+
+def test_manual_placement_reflows_automatic_task_across_days(isolated_client):
+    client, test_db = isolated_client
+    today = FIXED_DATE
+    tomorrow = today + timedelta(days=1)
+    day_after = today + timedelta(days=2)
+    _, headers = _create_user_headers(test_db, "reflow_across_days_user")
+    _add_availability(client, headers, today, "09:00", "10:00")
+    _add_availability(client, headers, tomorrow, "09:00", "10:00")
+    _add_availability(client, headers, day_after, "09:00", "10:00")
+    auto_id = _add_task(client, headers, "Multi-Day Automatic Work", 90)
+    manual_id = _add_task(client, headers, "Today's Fixed Work", 60)
+
+    placed = client.post(
+        f"/tasks/{manual_id}/reschedule",
+        json={"date": today.isoformat(), "start_time": "09:00"},
+        headers=headers,
+    )
+    assert placed.status_code == 200, placed.text
+
+    response = client.get("/schedule", headers=headers)
+    assert response.status_code == 200, response.text
+    auto_segments = [
+        item for item in _scheduled_items(response.json()) if item["task_id"] == auto_id
+    ]
+
+    assert [(item["date"], item["duration"]) for item in auto_segments] == [
+        (tomorrow.isoformat(), 60),
+        (day_after.isoformat(), 30),
+    ]
+    assert sum(item["duration"] for item in auto_segments) == 90
+    assert response.json()["unscheduled_tasks"] == []
+
+
+def test_manual_placement_preserves_unaffected_automatic_slots(isolated_client):
+    client, test_db = isolated_client
+    today = FIXED_DATE
+    _, headers = _create_user_headers(test_db, "reflow_unaffected_user")
+    _add_availability(client, headers, today, "09:00", "14:00")
+    first_id = _add_task(client, headers, "Unaffected First Work", 30, difficulty=3)
+    second_id = _add_task(client, headers, "Unaffected Second Work", 30, difficulty=3)
+    manual_id = _add_task(client, headers, "Placed Later Work", 30, difficulty=3)
+
+    before = client.get("/schedule", headers=headers)
+    assert before.status_code == 200, before.text
+    before_by_id = {
+        item["task_id"]: (item["date"], item["start_time"], item["end_time"])
+        for item in _scheduled_items(before.json())
+    }
+
+    placed = client.post(
+        f"/tasks/{manual_id}/reschedule",
+        json={"date": today.isoformat(), "start_time": "13:00"},
+        headers=headers,
+    )
+    assert placed.status_code == 200, placed.text
+
+    after = client.get("/schedule", headers=headers)
+    assert after.status_code == 200, after.text
+    after_by_id = {
+        item["task_id"]: (item["date"], item["start_time"], item["end_time"])
+        for item in _scheduled_items(after.json())
+    }
+
+    assert after_by_id[first_id] == before_by_id[first_id]
+    assert after_by_id[second_id] == before_by_id[second_id]
+    assert after_by_id[manual_id] == (today.isoformat(), "13:00", "13:30")
+
+
+def test_failed_manual_overlap_leaves_persisted_placements_unchanged(isolated_client):
+    client, test_db = isolated_client
+    today = FIXED_DATE
+    user_id, headers = _create_user_headers(test_db, "reflow_failed_move_user")
+    _add_availability(client, headers, today, "09:00", "12:00")
+    first_id = _add_task(client, headers, "Existing Fixed Work", 60)
+    second_id = _add_task(client, headers, "Rejected Fixed Work", 30)
+
+    first_placement = client.post(
+        f"/tasks/{first_id}/reschedule",
+        json={"date": today.isoformat(), "start_time": "09:00"},
+        headers=headers,
+    )
+    assert first_placement.status_code == 200, first_placement.text
+
+    rejected = client.post(
+        f"/tasks/{second_id}/reschedule",
+        json={"date": today.isoformat(), "start_time": "09:30"},
+        headers=headers,
+    )
+    assert rejected.status_code == 400
+    assert "overlaps with task 'Existing Fixed Work'" in rejected.json()["detail"]
+
+    stored = db.load_all(test_db, user_id=user_id)["manual_placements"]
+    assert stored == {
+        first_id: {"date": today, "start_time": "09:00"},
+    }
+    response = client.get("/schedule", headers=headers)
+    assert response.status_code == 200, response.text
+    scheduled = _scheduled_items(response.json())
+    first = next(item for item in scheduled if item["task_id"] == first_id)
+    second = next(item for item in scheduled if item["task_id"] == second_id)
+    assert first["is_manual"] is True
+    assert first["start_time"] == "09:00"
+    assert second["is_manual"] is False
+
+
 def test_recovery_reservation_does_not_overlap_manual_placement():
     manual = (600, 660)
     work_chunks, recovery_breaks = scheduler._reserve_recovery_chunks(

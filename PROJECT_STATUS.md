@@ -1,6 +1,6 @@
 # PROJECT_STATUS.md — DayPlan (Chronos)
 
-**Overall Status:** M00–M09.1 implementation is complete, including proactive break and buffer reservation. M08.1 browser verification confirmed the calendar, deadline warnings, Insights ML states, and 375px layout. The Feedback `IndexSizeError` was not reproduced. History filtering now uses local dates for timezone-aware completion timestamps; scheduler tests use a consistent fixed local date and clock. The full backend suite passes.
+**Overall Status:** M00–M09.2 implementation is complete, including proactive break and buffer reservation and automatic task reflow after manual placement. M08.1 browser verification confirmed the calendar, deadline warnings, Insights ML states, and 375px layout. The Feedback `IndexSizeError` was not reproduced. History filtering now uses local dates for timezone-aware completion timestamps; scheduler tests use a consistent fixed local date and clock. The full backend suite passes.
 
 ---
 
@@ -39,6 +39,12 @@
   - Existing availability gaps of at least 15 minutes count as recovery. Manual placements remain fixed and are included when reserving surrounding recovery capacity; completed/historical sessions are not moved or deleted.
   - Emits the existing break response format only when scheduled work occurs on both sides of a reserved recovery interval. Existing idle-gap breaks are preserved, and unused trailing reservations do not become schedule events.
   - Keeps task splits at or above the 30-minute minimum where a split is required and numbers split sessions chronologically.
+- **M09.2 (Automatic Task Reflow After Manual Calendar Placement):**
+  - Manual placements continue to be validated against availability, busy blocks, deadlines, the seven-day horizon, the end-of-day cutoff, and other valid manual placements; overlap with generated automatic sessions is now allowed.
+  - The existing deterministic scheduler treats every valid manual placement as fixed, recomputes automatic segments from the remaining availability, and retains existing deadline, weekday, energy-fit, elapsed-time, minimum-session, and M09.1 recovery rules.
+  - Automatic work may split and move across days. Any remaining work is kept in the existing unscheduled response and deadline warning, with exact scheduled and shortfall durations.
+  - Unaffected automatic slots remain stable when the existing scheduling priorities and remaining capacity still select those slots. Automatic schedules remain generated from current state rather than persisted separately.
+  - Validation completes before the manual placement is written; rejected moves preserve stored and in-memory placements.
 
 ---
 
@@ -102,6 +108,12 @@ cd "C:\EDI sem 3\frontend"
 - **M09.1 Targeted Scheduler/API Tests:** **40 passed**; includes recovery thresholds, natural gaps, split sessions, deadline feasibility, manual placements, capacity reporting, and minimum session behavior.
 - **M09.1 Full Backend Suite:** **186 passed, 0 failed**.
 - **M09.1 Diff Check:** `git diff --check` passed.
+- **M09.2 Focused Scheduler Tests:** `tests/test_deadline_scheduling.py` **37 passed, 0 failed**.
+- **M09.2 Full Backend Suite:** **192 passed, 0 failed** (3 existing `slowapi` deprecation warnings).
+- **M09.2 Frontend Tests:** **97 passed, 0 failed**.
+- **M09.2 Frontend Lint:** **0 warnings, 0 errors**.
+- **M09.2 Frontend Production Build:** Passed.
+- **M09.2 Diff Check:** `git diff --check` passed.
 
 ---
 
@@ -115,8 +127,7 @@ cd "C:\EDI sem 3\frontend"
 2. **Greedy `protected_tasks` Admission:** Under overloaded in-horizon deadlines, `protected_tasks` admits tasks greedily in `-score` order rather than maximizing completed task count or total weighted value.
 3. **No Global Optimization:** Uses score-ordered forward allocation with an EDF feasibility guard rather than an exact ILP/CP-SAT global solver.
 4. **Fixed Circadian Profile:** Slot matching uses the existing fixed hourly profile and is not personalized from biological measurements or learned predictions.
-5. **No Auto-Task Reflow on Manual Drop:** Manual placements lock a slot and reject overlaps via 400/409 rather than reflowing displaced auto tasks around the manual block.
-6. **No Recurring Tasks:** Only recurring busy rules are supported; tasks themselves do not recur.
+5. **No Recurring Tasks:** Only recurring busy rules are supported; tasks themselves do not recur.
 
 ### Remaining Product & Test Gaps
 - Zero automated React DOM/Playwright/E2E component tests.
@@ -126,7 +137,7 @@ cd "C:\EDI sem 3\frontend"
 ---
 
 ## Prioritized Roadmap & Recommended Next Milestone
-1. **M09.2+ (P1 Scheduling Extensions):** Auto-task reflow on manual placement and recurring tasks.
+1. **M09.3 (P1 Scheduling Extensions):** Recurring tasks.
 2. **M10 (P2–P3 Polish & Testing):** Dedicated Settings/wearable UI, React component/E2E tests (Playwright or Vitest+RTL), dead-code cleanup (`backend/frontend/index.html` review), and `README.md` refresh.
 
 ### M08 Acceptance Criteria
