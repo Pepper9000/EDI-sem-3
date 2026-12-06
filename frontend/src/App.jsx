@@ -2,6 +2,12 @@ import { useCallback, useEffect, useEffectEvent, useState } from 'react'
 import { api, clearToken, getToken, setOnAuthError, setRefreshToken, setToken } from './services/api.js'
 import { computeProductivityInsights } from './services/insights.js'
 import { consolidateDeadlineWarnings } from './utils/deadlineWarnings.js'
+import {
+  nextThemePreference,
+  persistThemePreference,
+  readThemePreference,
+  resolveTheme,
+} from './utils/theme.js'
 import { Sidebar } from './components/Sidebar'
 import { Header } from './components/Header'
 import { TodayPage } from './components/pages/TodayPage'
@@ -13,9 +19,15 @@ import { InsightsPage } from './components/pages/InsightsPage'
 import { FeedbackPage } from './components/pages/FeedbackPage'
 import { HelpPage } from './components/pages/HelpPage'
 import { HistoryPage } from './components/pages/HistoryPage'
+import { SettingsPage } from './components/pages/SettingsPage'
 import { RecurrenceFields } from './components/RecurrenceFields'
 
 
+const defaultSettings = {
+  end_of_day: '22:00',
+  continuous_work_minutes: 90,
+  recovery_break_minutes: 15,
+}
 const defaultRecurrence = {
   frequency: 'daily',
   interval_value: 1,
@@ -118,26 +130,34 @@ function App() {
   const [activePage, setActivePage] = useState('today')
   const [taskHistory, setTaskHistory] = useState([])
   const [historyLoading, setHistoryLoading] = useState(false)
-  const [theme, setTheme] = useState(() => {
-    try {
-      return localStorage.getItem('dayplan_theme') || 'light'
-    } catch {
-      return 'light'
-    }
-  })
+  const [themePreference, setThemePreference] = useState(readThemePreference)
+  const [systemPrefersDark, setSystemPrefersDark] = useState(() => (
+    typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-color-scheme: dark)').matches
+  ))
+  const theme = resolveTheme(themePreference, systemPrefersDark)
 
   useEffect(() => {
-    try {
-      document.documentElement.setAttribute('data-theme', theme)
-      localStorage.setItem('dayplan_theme', theme)
-    } catch {
-      // ignore
+    document.documentElement.setAttribute('data-theme', theme)
+    persistThemePreference(themePreference)
+  }, [theme, themePreference])
+
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return undefined
+    const preference = window.matchMedia('(prefers-color-scheme: dark)')
+    const updateSystemTheme = (event) => setSystemPrefersDark(event.matches)
+    if (typeof preference.addEventListener === 'function') {
+      preference.addEventListener('change', updateSystemTheme)
+      return () => preference.removeEventListener('change', updateSystemTheme)
     }
-  }, [theme])
+    preference.addListener(updateSystemTheme)
+    return () => preference.removeListener(updateSystemTheme)
+  }, [])
 
   const handleToggleTheme = () => {
-    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))
-  } // 'today' | 'calendar' | 'tasks' | 'availability' | 'readiness' | 'insights' | 'feedback' | 'help'
+    setThemePreference(nextThemePreference(theme))
+  }
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
   const [tasks, setTasks] = useState([])
   const [availability, setAvailability] = useState([])
@@ -145,7 +165,8 @@ function App() {
   const [scheduleData, setScheduleData] = useState(null)
   const [selectedDate] = useState(pageDate)
   const [biologicalState, setBiologicalState] = useState(null)
-  const [settings, setSettings] = useState({ end_of_day: '22:00' })
+  const [settings, setSettings] = useState(defaultSettings)
+  const [settingsDraft, setSettingsDraft] = useState(defaultSettings)
   const [taskForm, setTaskForm] = useState(defaultTaskForm)
   const [availabilityForm, setAvailabilityForm] = useState(defaultAvailabilityForm)
   const [availabilityMode, setAvailabilityMode] = useState('single') // 'single' | 'weekly' | 'busy'
@@ -156,7 +177,6 @@ function App() {
   const [selectedBusyWeekdays, setSelectedBusyWeekdays] = useState(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'])
   const [weeklyForm, setWeeklyForm] = useState(defaultWeeklyForm)
   const [selectedWeekdays, setSelectedWeekdays] = useState(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'])
-  const [endOfDayDraft, setEndOfDayDraft] = useState('22:00')
   const [feedbackForm, setFeedbackForm] = useState({
     taskId: '',
     completion_status: '',
@@ -213,8 +233,13 @@ function App() {
     setTimeBlocks(blocks || [])
     setBiologicalState({ ...bio, current_energy: energy.energy, manual_energy: energy.energy })
     setFeedback(feedbackData)
-    setSettings(settingData)
-    setEndOfDayDraft(settingData.end_of_day)
+    const nextSettings = {
+      end_of_day: settingData.end_of_day || defaultSettings.end_of_day,
+      continuous_work_minutes: settingData.continuous_work_minutes ?? defaultSettings.continuous_work_minutes,
+      recovery_break_minutes: settingData.recovery_break_minutes ?? defaultSettings.recovery_break_minutes,
+    }
+    setSettings(nextSettings)
+    setSettingsDraft(nextSettings)
     setInsights(insightsData)
     setMlStatusState(mlStatusRes)
     setMlEvaluationState(mlEvalRes)
@@ -267,8 +292,8 @@ function App() {
     setMlStatusState(null)
     setMlEvaluationState(null)
     setReadinessData(null)
-    setSettings({ end_of_day: '22:00' })
-    setEndOfDayDraft('22:00')
+    setSettings(defaultSettings)
+    setSettingsDraft(defaultSettings)
     setTaskForm(defaultTaskForm)
     setAvailabilityForm(defaultAvailabilityForm)
     setWeeklyForm(defaultWeeklyForm)
@@ -846,17 +871,32 @@ function App() {
   }
 
 
-  const handleEndOfDaySubmit = async (event) => {
+  const handleSettingsSubmit = async (event) => {
     event.preventDefault()
-    if (endOfDayDraft < '17:00' || endOfDayDraft > '23:59') {
+    if (settingsDraft.end_of_day < '17:00' || settingsDraft.end_of_day > '23:59') {
       setError('Choose an end-of-day time between 17:00 and 23:59.')
       return
     }
+    if (
+      settingsDraft.continuous_work_minutes < 30
+      || settingsDraft.continuous_work_minutes > 240
+      || settingsDraft.recovery_break_minutes < 5
+      || settingsDraft.recovery_break_minutes > 60
+    ) {
+      setError('Continuous work must be 30–240 minutes and recovery breaks must be 5–60 minutes.')
+      return
+    }
     await runAction('settings', async () => {
-      const result = await api.updateSettings(endOfDayDraft)
-      setSettings({ end_of_day: result.end_of_day })
-      setStatusMessage(`Scheduling cutoff set to ${result.end_of_day}.`)
-      setScheduleData(await api.getSchedule())
+      const result = await api.updateSettings(settingsDraft)
+      const nextSettings = {
+        end_of_day: result.end_of_day,
+        continuous_work_minutes: result.continuous_work_minutes,
+        recovery_break_minutes: result.recovery_break_minutes,
+      }
+      setSettings(nextSettings)
+      setSettingsDraft(nextSettings)
+      setStatusMessage('Scheduling settings saved.')
+      await refreshDashboard()
     })
   }
 
@@ -1251,11 +1291,8 @@ function App() {
         activePage={activePage}
         setActivePage={setActivePage}
         currentUser={currentUser}
-        onLogout={handleLogout}
         mobileOpen={mobileSidebarOpen}
         setMobileOpen={setMobileSidebarOpen}
-        theme={theme}
-        onToggleTheme={handleToggleTheme}
       />
       <div className="app-main-content">
         <Header
@@ -1376,10 +1413,6 @@ function App() {
               handleBusyBlockDelete={handleBusyBlockDelete}
               handleRecurringBusyRuleDelete={handleRecurringBusyRuleDelete}
               handleClearAllBusyBlocks={handleClearAllBusyBlocks}
-              settings={settings}
-              endOfDayDraft={endOfDayDraft}
-              setEndOfDayDraft={setEndOfDayDraft}
-              handleEndOfDaySubmit={handleEndOfDaySubmit}
               busy={busy}
               error={error}
               statusMessage={statusMessage}
@@ -1424,6 +1457,19 @@ function App() {
             />
           )}
           {activePage === 'help' && <HelpPage />}
+          {activePage === 'settings' && (
+            <SettingsPage
+              themePreference={themePreference}
+              setThemePreference={setThemePreference}
+              settings={settings}
+              settingsDraft={settingsDraft}
+              setSettingsDraft={setSettingsDraft}
+              handleSettingsSubmit={handleSettingsSubmit}
+              currentUser={currentUser}
+              onLogout={handleLogout}
+              busy={busy}
+            />
+          )}
         </main>
         <footer className="page-footer">
           <span>DAYPLAN · 7-DAY CHRONO-PLANNER</span>

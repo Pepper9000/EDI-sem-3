@@ -6,6 +6,9 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 date = dt_date
 time = dt_time
 
+DEFAULT_CONTINUOUS_WORK_MINUTES = 90
+DEFAULT_RECOVERY_BREAK_MINUTES = 15
+
 
 class TaskRecurrence(BaseModel):
     frequency: Literal["daily", "weekly", "custom"] = "daily"
@@ -155,6 +158,28 @@ class EndOfDaySetting(BaseModel):
         if parsed.strftime("%H:%M") != value or value < "17:00":
             raise ValueError("End of day must be between 17:00 and 23:59")
         return value
+
+
+class SettingsUpdate(BaseModel):
+    end_of_day: str | None = None
+    continuous_work_minutes: int | None = Field(default=None, ge=30, le=240)
+    recovery_break_minutes: int | None = Field(default=None, ge=5, le=60)
+
+    @field_validator("end_of_day")
+    @classmethod
+    def validate_end_of_day(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return EndOfDaySetting(end_of_day=value).end_of_day
+
+    @model_validator(mode="after")
+    def require_setting(self) -> "SettingsUpdate":
+        if all(
+            value is None
+            for value in (self.end_of_day, self.continuous_work_minutes, self.recovery_break_minutes)
+        ):
+            raise ValueError("At least one setting must be provided.")
+        return self
 
 
 class WearableData(BaseModel):

@@ -2,6 +2,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from ml.personalization import train_model
+from models.schemas import DEFAULT_CONTINUOUS_WORK_MINUTES, DEFAULT_RECOVERY_BREAK_MINUTES
 from services.readiness import calculate_readiness
 from services.state import UserState, get_user_state
 
@@ -306,13 +307,13 @@ def get_free_contiguous_chunks(
 
 
 MIN_SESSION_DURATION = 30
-CONTINUOUS_WORK_LIMIT_MINUTES = 90
-RECOVERY_BREAK_MINUTES = 15
 
 
 def _reserve_recovery_chunks(
     free_chunks: list[tuple[int, int]],
     manual_intervals: list[tuple[int, int]] | None = None,
+    continuous_work_limit_minutes: int = DEFAULT_CONTINUOUS_WORK_MINUTES,
+    recovery_break_minutes: int = DEFAULT_RECOVERY_BREAK_MINUTES,
 ) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
     events = (
         [(start, end, "free") for start, end in free_chunks]
@@ -326,12 +327,12 @@ def _reserve_recovery_chunks(
     previous_end: int | None = None
 
     for event_index, (start, end, event_type) in enumerate(events):
-        if previous_end is not None and start - previous_end >= RECOVERY_BREAK_MINUTES:
+        if previous_end is not None and start - previous_end >= recovery_break_minutes:
             work_streak = 0
 
         if event_type == "manual":
             work_streak = min(
-                CONTINUOUS_WORK_LIMIT_MINUTES,
+                continuous_work_limit_minutes,
                 work_streak + end - start,
             )
             previous_end = end
@@ -342,42 +343,42 @@ def _reserve_recovery_chunks(
         cursor = start
         streak = work_streak
         while cursor < end:
-            if streak >= CONTINUOUS_WORK_LIMIT_MINUTES:
-                if end - cursor < RECOVERY_BREAK_MINUTES:
+            if streak >= continuous_work_limit_minutes:
+                if end - cursor < recovery_break_minutes:
                     break
-                local_breaks.append((cursor, cursor + RECOVERY_BREAK_MINUTES))
-                cursor += RECOVERY_BREAK_MINUTES
+                local_breaks.append((cursor, cursor + recovery_break_minutes))
+                cursor += recovery_break_minutes
                 streak = 0
 
             work_end = min(
                 end,
-                cursor + CONTINUOUS_WORK_LIMIT_MINUTES - streak,
+                cursor + continuous_work_limit_minutes - streak,
             )
             if work_end > cursor:
                 local_work.append((cursor, work_end))
                 streak += work_end - cursor
                 cursor = work_end
 
-            if cursor < end and streak >= CONTINUOUS_WORK_LIMIT_MINUTES:
-                if end - cursor < RECOVERY_BREAK_MINUTES:
+            if cursor < end and streak >= continuous_work_limit_minutes:
+                if end - cursor < recovery_break_minutes:
                     break
-                local_breaks.append((cursor, cursor + RECOVERY_BREAK_MINUTES))
-                cursor += RECOVERY_BREAK_MINUTES
+                local_breaks.append((cursor, cursor + recovery_break_minutes))
+                cursor += recovery_break_minutes
                 streak = 0
 
         next_manual = next(
             (
                 later
                 for later in events[event_index + 1:]
-                if later[2] == "manual" and later[0] - end < RECOVERY_BREAK_MINUTES
+                if later[2] == "manual" and later[0] - end < recovery_break_minutes
             ),
             None,
         )
         if (
             next_manual is not None
-            and streak + next_manual[1] - next_manual[0] > CONTINUOUS_WORK_LIMIT_MINUTES
+            and streak + next_manual[1] - next_manual[0] > continuous_work_limit_minutes
         ):
-            break_start = end - RECOVERY_BREAK_MINUTES
+            break_start = end - recovery_break_minutes
             if break_start >= start:
                 trimmed_work: list[tuple[int, int]] = []
                 for work_start, work_end in local_work:
@@ -904,6 +905,8 @@ def generate_schedule_payload(
         work_chunks, recovery_breaks = _reserve_recovery_chunks(
             free_chunks,
             manual_intervals,
+            state.continuous_work_minutes,
+            state.recovery_break_minutes,
         )
         initial_chunks_by_date[d] = work_chunks
         recovery_breaks_by_date[d] = recovery_breaks
@@ -1392,43 +1395,48 @@ def generate_schedule_payload(
             previous = max(preceding, key=lambda item: item["end_minute"])
             next_item = min(following, key=lambda item: item["start_minute"])
             if (
-                break_start - previous["end_minute"] >= RECOVERY_BREAK_MINUTES
-                or next_item["start_minute"] - break_end >= RECOVERY_BREAK_MINUTES
+                break_start - previous["end_minute"] >= state.recovery_break_minutes
+                or next_item["start_minute"] - break_end >= state.recovery_break_minutes
             ):
                 continue
+            break_duration = break_end - break_start
             break_events.append((break_start, {
                 "task": "Break",
-                "duration": break_end - break_start,
+                "duration": break_duration,
                 "start_time": state.minutes_to_time(break_start),
                 "end_time": state.minutes_to_time(break_end),
                 "date": str(d),
                 "type": "break",
-                "reason": ["15-minute recovery break between work blocks"],
-                "explanation": "15-minute recovery break between work blocks.",
+                "reason": [f"{break_duration}-minute recovery break between work blocks"],
+                "explanation": f"{break_duration}-minute recovery break between work blocks.",
             }))
 
         for previous, following in zip(tasks_on_day, tasks_on_day[1:]):
             gap = following["start_minute"] - previous["end_minute"]
             break_start = previous["end_minute"]
-            break_end = break_start + RECOVERY_BREAK_MINUTES
+            break_end = break_start + state.recovery_break_minutes
             overlaps_reserved_break = any(
                 break_start < reserved_end and break_end > reserved_start
                 for reserved_start, reserved_end in recovery_breaks_by_date[d]
             )
             if (
-                gap >= 2 * RECOVERY_BREAK_MINUTES
+                gap >= 2 * state.recovery_break_minutes
                 and not overlaps_reserved_break
                 and state.interval_is_available(break_start, break_end, d)
             ):
                 break_events.append((break_start, {
                     "task": "Break",
-                    "duration": RECOVERY_BREAK_MINUTES,
+                    "duration": state.recovery_break_minutes,
                     "start_time": state.minutes_to_time(break_start),
                     "end_time": state.minutes_to_time(break_end),
                     "date": str(d),
                     "type": "break",
-                    "reason": ["15-minute recovery break between work blocks"],
-                    "explanation": "15-minute recovery break between work blocks.",
+                    "reason": [
+                        f"{state.recovery_break_minutes}-minute recovery break between work blocks"
+                    ],
+                    "explanation": (
+                        f"{state.recovery_break_minutes}-minute recovery break between work blocks."
+                    ),
                 }))
 
         final_day_schedule = sorted(

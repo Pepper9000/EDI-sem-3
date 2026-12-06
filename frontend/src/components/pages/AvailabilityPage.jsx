@@ -27,10 +27,6 @@ export function AvailabilityPage({
   handleBusyBlockDelete,
   handleRecurringBusyRuleDelete,
   handleClearAllBusyBlocks,
-  settings = {},
-  endOfDayDraft,
-  setEndOfDayDraft,
-  handleEndOfDaySubmit,
   busy,
   error,
   _statusMessage,
@@ -554,46 +550,7 @@ export function AvailabilityPage({
         </div>
       </div>
 
-      {/* Secondary Balanced Row: Evening Protection & Planning Horizon Scope */}
-      <div className="availability-secondary-grid">
-        {/* End-of-Day Cutoff Setting Panel */}
-        <section className="panel cutoff-setting-panel">
-          <div className="panel-heading">
-            <div>
-              <span className="eyebrow">EVENING PROTECTION</span>
-              <h2>End-of-Day Cutoff</h2>
-            </div>
-            <div className="cutoff-current-badge">
-              Active: <strong>{settings.end_of_day || '22:00'}</strong>
-            </div>
-          </div>
-          <p className="panel-desc">
-            Tasks will strictly not be scheduled past this time, protecting your evening rest regardless of configured availability.
-          </p>
-
-          <form onSubmit={handleEndOfDaySubmit} className="two-fields" style={{ alignItems: 'end' }}>
-            <label className="field-label" style={{ flex: 1 }}>
-              Cutoff Time
-              <input
-                type="time"
-                required
-                value={endOfDayDraft}
-                onChange={(e) => setEndOfDayDraft(e.target.value)}
-                disabled={Boolean(busy)}
-              />
-            </label>
-            <button
-              type="submit"
-              className="button button-secondary"
-              disabled={Boolean(busy) || endOfDayDraft === settings.end_of_day}
-            >
-              {busy === 'end-of-day' ? 'Saving…' : 'Save Cutoff'}
-            </button>
-          </form>
-        </section>
-
-        {/* Planning Horizon Scope Panel */}
-        <section className="panel horizon-scope-panel">
+      <section className="panel horizon-scope-panel">
           <div className="panel-heading">
             <div>
               <span className="eyebrow">PLANNING HORIZON</span>
@@ -625,8 +582,7 @@ export function AvailabilityPage({
               </div>
             </div>
           </div>
-        </section>
-      </div>
+      </section>
     </div>
   )
 }

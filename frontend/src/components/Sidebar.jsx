@@ -1,15 +1,12 @@
 import React from 'react'
-import { HistoryIcon, SunIcon, MoonIcon, CloseIcon } from './Icons'
+import { HistoryIcon, CloseIcon } from './Icons'
 
 export function Sidebar({
   activePage,
   setActivePage,
   currentUser,
-  onLogout,
   mobileOpen,
   setMobileOpen,
-  theme = 'light',
-  onToggleTheme,
 }) {
   const navItems = [
     {
@@ -101,6 +98,16 @@ export function Sidebar({
         </svg>
       ),
     },
+    {
+      id: 'settings',
+      label: 'Settings',
+      icon: (
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-1.6 2.77-.08-.02a1.7 1.7 0 0 0-1.75.62l-.05.07h-3.2l-.04-.07a1.7 1.7 0 0 0-1.75-.62l-.08.02-1.6-2.77.06-.06A1.7 1.7 0 0 0 10 15l-.08-.04v-3.2l.08-.04a1.7 1.7 0 0 0-.34-1.88l-.06-.06 1.6-2.77.08.02a1.7 1.7 0 0 0 1.75-.62l.04-.07h3.2l.05.07a1.7 1.7 0 0 0 1.75.62l.08-.02 1.6 2.77-.06.06a1.7 1.7 0 0 0-.34 1.88l.08.04v3.2z" />
+        </svg>
+      ),
+    },
   ]
 
   const handleNavClick = (pageId) => {
@@ -165,23 +172,6 @@ export function Sidebar({
         </nav>
 
         <div className="sidebar-footer">
-          {onToggleTheme && (
-            <div className="sidebar-theme-row">
-              <button
-                type="button"
-                className="theme-toggle-btn"
-                onClick={onToggleTheme}
-                aria-label={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-                title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-              >
-                <span className="theme-toggle-icon">
-                  {theme === 'dark' ? <SunIcon size={16} /> : <MoonIcon size={16} />}
-                </span>
-                <span className="theme-toggle-label">{theme === 'dark' ? 'Light Mode' : 'Dark Mode'}</span>
-              </button>
-            </div>
-          )}
-
           <div className="sidebar-account">
             <div className="account-avatar" aria-hidden="true">
               {userInitial}
@@ -192,19 +182,6 @@ export function Sidebar({
               </span>
               <span className="account-role">Standard Account</span>
             </div>
-            <button
-              type="button"
-              className="signout-button"
-              onClick={onLogout}
-              title="Sign out of DayPlan"
-              aria-label="Sign out"
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-                <polyline points="16 17 21 12 16 7" />
-                <line x1="21" y1="12" x2="9" y2="12" />
-              </svg>
-            </button>
           </div>
         </div>
       </aside>

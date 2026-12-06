@@ -1,6 +1,6 @@
 # PROJECT_STATUS.md — DayPlan (Chronos)
 
-**Overall Status:** M00–M09.3 implementation is complete, including recurring task series with bounded, occurrence-specific scheduling. M08.1 browser verification confirmed the calendar, deadline warnings, Insights ML states, and 375px layout. M09.3 browser verification covered recurring task creation, editing, completion, deletion, and preservation of completed history. History filtering now uses local dates for timezone-aware completion timestamps; scheduler tests use a consistent fixed local date and clock. The full backend suite passes.
+**Overall Status:** M00–M10.1 implementation is complete, including recurring task series, dedicated Settings, and persistent per-user recovery preferences. M10.1 browser verification confirmed theme-aware headers across all application tabs, theme preference changes, and settings persistence. The Tasks and Readiness pages still have pre-existing horizontal overflow at 375px; the header and Settings page fit the viewport. The full backend and frontend suites pass.
 
 ---
 
@@ -53,6 +53,13 @@
   - Individual occurrences can be edited, completed, or deleted. Series editing/deletion affects incomplete occurrences from today onward, while completed rows remain in history. Skipped and deleted rows are retained as tombstones so refreshes and restarts do not regenerate them.
   - Adds optional Repeat controls to task creation and editing, subtle indicators in Tasks, Calendar, and History, and scope prompts for editing/deleting one occurrence versus the future series. Completed occurrences remain protected while still allowing future-series deletion.
   - Adds recurrence regression coverage for intervals, weekdays, end conditions, calendar boundaries, horizon/idempotency, deadlines, occurrence lifecycle, manual placement/recovery, and insufficient capacity.
+- **M10.1 (Dedicated Settings & Theme Consistency):**
+  - Fixed the dark-mode top bar: `.page-header` used a hard-coded translucent light background (`rgba(247, 243, 235, 0.92)`). It now blends the active `--bg` theme token with transparency, retaining the original light appearance. Header text, icons, borders, and hover states were checked in both themes.
+  - Added a compact Settings page with Light/Dark/System appearance, existing planning cutoff, continuous-work and recovery durations, account/sign-out controls, and an accurate “no external integrations configured” state. The duplicate sidebar theme control was removed; the header quick toggle remains.
+  - Added validated, persistent per-user recovery settings using the existing SQLite settings table: 90-minute continuous-work and 15-minute recovery defaults; accepted ranges are 30–240 and 5–60 minutes. Existing users retain the former defaults. No schema migration or dependency was needed.
+  - Scheduler capacity, deadline feasibility, recovery reservations, manual placements, and automatic reflow now use the requesting user’s recovery preferences. Updating settings persists the values and refreshes the schedule.
+  - Theme choice persists in `localStorage`; System follows `prefers-color-scheme`. Existing cutoff-only API requests and the legacy string form of the frontend settings update remain supported.
+  - Added backend regressions for defaults, persistence, isolation, validation, custom recovery feasibility, and manual placement/reflow; added frontend API and theme utility tests.
 
 ---
 
@@ -130,6 +137,14 @@ cd "C:\EDI sem 3\frontend"
 - **M09.3 Production Build:** Passed.
 - **M09.3 Browser Verification:** On an isolated local database, created a counted daily series, completed one occurrence, edited future occurrences, deleted an individual occurrence, and deleted future occurrences from active and completed occurrences. Also edited one active occurrence through the UI and confirmed the other six occurrences retained their original values. Completed history remained visible; the completed-occurrence dialog offered only future-series deletion.
 - **M09.3 Diff Check:** `git diff --check` passed.
+- **M10.1 Focused Backend Tests:** `tests/test_user_settings.py` and `tests/test_deadline_scheduling.py`: **48 passed**.
+- **M10.1 Full Backend Suite:** **221 passed, 0 failed** (3 existing `slowapi` deprecation warnings).
+- **M10.1 Frontend Tests:** **100 passed, 0 failed**.
+- **M10.1 Frontend Lint:** **0 warnings, 0 errors**.
+- **M10.1 Production Build:** Passed.
+- **M10.1 Browser Verification:** On an isolated local database, checked the header’s computed background, title/icon colors, borders, and hover styling in both themes across all 10 tabs at desktop (1440px) and mobile (375px). Light mode retained its prior `0.92` translucent color; the header itself fit the mobile viewport. System preference reacted to simulated light/dark changes. The theme and changed scheduling settings (20:30 cutoff, 80-minute work interval, 12-minute recovery) persisted after refresh.
+- **M10.1 Mobile Limitation:** At 375px, the Tasks content extends to 501px and Readiness content to 442px. Their page bodies overflow horizontally; the header and Settings page do not. This is outside the header/settings changes and was not redesigned in M10.1.
+- **M10.1 Diff Check:** `git diff --check` passed.
 
 ---
 
@@ -137,6 +152,7 @@ cd "C:\EDI sem 3\frontend"
 
 ### Confirmed UI / Runtime Defect
 1. **Feedback Page `IndexSizeError` (Unreproduced):** The reported `Range.setEnd` exception did not recur during one focused browser session covering Feedback navigation, task/answer selection, submission, and history rendering. The cause remains unconfirmed; no speculative source change was made.
+2. **Mobile Content Overflow:** Browser checks found horizontal overflow in the existing Tasks and Readiness page bodies at 375px. Their header stays within the viewport. No unrelated page redesign was included in M10.1.
 
 ### Known Scheduler Limitations (Design Scope, Not Defects)
 1. **Fixed Manual Placements:** Manual tasks remain locked and are never split or moved. An existing manual placement longer than 90 minutes cannot be interrupted by an inserted recovery break; automatic capacity is reserved around manual intervals where possible.
@@ -153,7 +169,7 @@ cd "C:\EDI sem 3\frontend"
 ---
 
 ## Prioritized Roadmap & Recommended Next Milestone
-1. **M10 (P2–P3 Polish & Testing):** Dedicated Settings/wearable UI, automated React component/E2E tests (Playwright or Vitest+RTL), dead-code cleanup (`backend/frontend/index.html` review), and `README.md` refresh.
+1. **M10.2 (Not Started):** Consider automated React component/E2E tests, review the Tasks and Readiness mobile overflow, and refresh `README.md`. M10.1 does not add wearable integrations.
 
 ### M08 Acceptance Criteria
 - M08.1 browser verification covers deadline warnings, Insights ML states, Calendar alignment, logout, and 375px layout; the reported Feedback exception remains unreproduced.

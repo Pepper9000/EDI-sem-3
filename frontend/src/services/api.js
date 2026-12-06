@@ -219,9 +219,9 @@ const api = {
   getReadinessHistory: () => request('/readiness/history'),
   getSchedule: (date) => request(date ? `/schedule?date=${encodeURIComponent(date)}` : '/schedule'),
   getSettings: () => request('/settings'),
-  updateSettings: (endOfDay) => request('/settings', {
+  updateSettings: (settings) => request('/settings', {
     method: 'PUT',
-    body: JSON.stringify({ end_of_day: endOfDay }),
+    body: JSON.stringify(typeof settings === 'string' ? { end_of_day: settings } : settings),
   }),
   getFeedback: () => request('/feedback'),
   submitFeedback: (feedback) => request('/feedback', { method: 'POST', body: JSON.stringify(feedback) }),

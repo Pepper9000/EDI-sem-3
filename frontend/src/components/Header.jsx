@@ -21,6 +21,7 @@ export function Header({
     insights: { title: 'Productivity Insights', eyebrow: 'PERFORMANCE & ANALYTICS' },
     feedback: { title: 'Task Feedback', eyebrow: 'OUTCOMES & RATINGS' },
     help: { title: 'Help & User Guide', eyebrow: 'DOCUMENTATION & WORKFLOWS' },
+    settings: { title: 'Settings', eyebrow: 'PREFERENCES & ACCOUNT' },
   }
 
   const currentMeta = pageTitles[activePage] || { title: 'DayPlan', eyebrow: 'ADAPTIVE PLANNER' }

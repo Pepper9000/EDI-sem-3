@@ -962,6 +962,8 @@ def test_feedback_and_settings_restored_correctly():
 
     settings_res = client.get("/settings").json()
     assert settings_res["end_of_day"] == "23:00"
+    assert settings_res["continuous_work_minutes"] == 90
+    assert settings_res["recovery_break_minutes"] == 15
 
     energy_res = client.get("/energy").json()
     assert energy_res["energy"] == 5
@@ -5021,6 +5023,8 @@ def test_auth_register_and_login_flow(tmp_path):
     settings = db.get_all_settings(user_id=new_uid, db_path=test_db)
     assert settings.get("current_energy") == "3"
     assert settings.get("end_of_day") == "22:00"
+    assert settings.get("continuous_work_minutes") == "90"
+    assert settings.get("recovery_break_minutes") == "15"
 
     # 2. Verify /auth/me with newly issued token
     me_res = client.get("/auth/me", headers={"Authorization": f"Bearer {token}"})
@@ -5548,7 +5552,7 @@ def test_database_error_non_disclosure(monkeypatch):
     assert sensitive_error_msg not in res.text
 
     # 2. PUT /settings
-    monkeypatch.setattr(db, "set_setting", fake_db_failure)
+    monkeypatch.setattr(db, "set_settings", fake_db_failure)
     res_set = client.put("/settings", json={"end_of_day": "21:00"})
     assert res_set.status_code == 500
     assert res_set.json()["detail"] == "Database error: An internal database error occurred."

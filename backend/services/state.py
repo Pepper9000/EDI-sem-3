@@ -8,7 +8,16 @@ from typing import Any
 
 from fastapi import Depends, Header, HTTPException, Request, status
 
-from models.schemas import Availability, DailyCheckIn, Feedback, Task, TimeBlock, WearableData
+from models.schemas import (
+    DEFAULT_CONTINUOUS_WORK_MINUTES,
+    DEFAULT_RECOVERY_BREAK_MINUTES,
+    Availability,
+    DailyCheckIn,
+    Feedback,
+    Task,
+    TimeBlock,
+    WearableData,
+)
 from services import auth, db
 
 
@@ -24,6 +33,8 @@ class UserState:
     recurring_busy_exceptions: set[tuple[int, str]] = field(default_factory=set)
     current_energy: int = 3
     end_of_day: str = "22:00"
+    continuous_work_minutes: int = DEFAULT_CONTINUOUS_WORK_MINUTES
+    recovery_break_minutes: int = DEFAULT_RECOVERY_BREAK_MINUTES
     wearable_data: WearableData | None = None
     feedback_data: list[Feedback] = field(default_factory=list)
     daily_checkins: dict[date, DailyCheckIn] = field(default_factory=dict)
@@ -50,6 +61,8 @@ class UserState:
             recurring_busy_exceptions=set(data.get("recurring_busy_exceptions", set())),
             current_energy=current_energy,
             end_of_day=data["settings"]["end_of_day"],
+            continuous_work_minutes=data["settings"]["continuous_work_minutes"],
+            recovery_break_minutes=data["settings"]["recovery_break_minutes"],
             wearable_data=data["settings"]["wearable_data"],
             feedback_data=data["feedback"],
             daily_checkins=daily_checkins,
@@ -568,7 +581,8 @@ def __getattr__(name: str) -> Any:
     if name in (
         "tasks", "current_energy", "feedback_data", "time_blocks",
         "recurring_busy_rules", "recurring_busy_exceptions", "availability_windows",
-        "wearable_data", "next_task_id", "end_of_day", "manual_placements",
+        "wearable_data", "next_task_id", "end_of_day", "continuous_work_minutes",
+        "recovery_break_minutes", "manual_placements",
         "daily_checkins",
     ):
         state = get_user_state()

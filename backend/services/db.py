@@ -6,7 +6,17 @@ from typing import Any
 from datetime import date, datetime, time as dt_time, timedelta, timezone
 from uuid import NAMESPACE_URL, uuid5
 
-from models.schemas import Availability, DailyCheckIn, Feedback, Task, TaskRecurrence, TimeBlock, WearableData
+from models.schemas import (
+    DEFAULT_CONTINUOUS_WORK_MINUTES,
+    DEFAULT_RECOVERY_BREAK_MINUTES,
+    Availability,
+    DailyCheckIn,
+    Feedback,
+    Task,
+    TaskRecurrence,
+    TimeBlock,
+    WearableData,
+)
 from services.recurrence import occurrence_dates, occurrence_index
 
 LEGACY_OWNER_ID = 1
@@ -817,6 +827,18 @@ def update_user_credentials(
 def init_user_default_settings(user_id: int, db_path: Path | str | None = None) -> None:
     set_setting("current_energy", "3", user_id=user_id, db_path=db_path)
     set_setting("end_of_day", "22:00", user_id=user_id, db_path=db_path)
+    set_setting(
+        "continuous_work_minutes",
+        str(DEFAULT_CONTINUOUS_WORK_MINUTES),
+        user_id=user_id,
+        db_path=db_path,
+    )
+    set_setting(
+        "recovery_break_minutes",
+        str(DEFAULT_RECOVERY_BREAK_MINUTES),
+        user_id=user_id,
+        db_path=db_path,
+    )
 
 
 def load_all(db_path: Path | str | None = None, user_id: int = LEGACY_OWNER_ID) -> dict[str, Any]:
@@ -932,6 +954,12 @@ def load_all(db_path: Path | str | None = None, user_id: int = LEGACY_OWNER_ID) 
         parsed_settings: dict[str, Any] = {
             "current_energy": int(settings.get("current_energy", 3)),
             "end_of_day": settings.get("end_of_day", "22:00"),
+            "continuous_work_minutes": int(
+                settings.get("continuous_work_minutes", DEFAULT_CONTINUOUS_WORK_MINUTES)
+            ),
+            "recovery_break_minutes": int(
+                settings.get("recovery_break_minutes", DEFAULT_RECOVERY_BREAK_MINUTES)
+            ),
             "wearable_data": None,
         }
         if "wearable_data" in settings and settings["wearable_data"]:
@@ -1879,6 +1907,24 @@ def set_setting(key: str, value: str, user_id: int = LEGACY_OWNER_ID, db_path: P
                 ON CONFLICT(user_id, key) DO UPDATE SET value=excluded.value
                 """,
                 (user_id, key, value),
+            )
+    finally:
+        conn.close()
+
+
+def set_settings(values: dict[str, str], user_id: int = LEGACY_OWNER_ID, db_path: Path | str | None = None) -> None:
+    if not values:
+        return
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            conn.executemany(
+                """
+                INSERT INTO settings (user_id, key, value)
+                VALUES (?, ?, ?)
+                ON CONFLICT(user_id, key) DO UPDATE SET value=excluded.value
+                """,
+                [(user_id, key, value) for key, value in values.items()],
             )
     finally:
         conn.close()

@@ -20,10 +20,34 @@ test('saves the selected end-of-day setting', async () => {
   }
 
   try {
-    const result = await api.updateSettings('20:30')
+    const result = await api.updateSettings({
+      end_of_day: '20:30',
+      continuous_work_minutes: 75,
+      recovery_break_minutes: 10,
+    })
     assert.equal(result.end_of_day, '20:30')
     assert.equal(calls[0][0], 'http://127.0.0.1:8000/settings')
     assert.equal(calls[0][1].method, 'PUT')
+    assert.equal(calls[0][1].body, JSON.stringify({
+      end_of_day: '20:30',
+      continuous_work_minutes: 75,
+      recovery_break_minutes: 10,
+    }))
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('legacy end-of-day settings updates remain supported', async () => {
+  const originalFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+    return jsonResponse({ end_of_day: '20:30' })
+  }
+
+  try {
+    await api.updateSettings('20:30')
     assert.equal(calls[0][1].body, JSON.stringify({ end_of_day: '20:30' }))
   } finally {
     globalThis.fetch = originalFetch
@@ -234,8 +258,8 @@ test('tab navigation supports planner and calendar views', () => {
   assert.equal(activeTab, 'planner')
 })
 
-test('page navigation supports all 9 view destinations including history', () => {
-  const pages = ['today', 'calendar', 'tasks', 'history', 'availability', 'readiness', 'insights', 'feedback', 'help']
+test('page navigation supports all 10 view destinations including settings', () => {
+  const pages = ['today', 'calendar', 'tasks', 'history', 'availability', 'readiness', 'insights', 'feedback', 'help', 'settings']
   let activePage = 'today'
   const setPage = (page) => {
     if (pages.includes(page)) {
@@ -2052,8 +2076,8 @@ test('clearing sensitive state on logout or auth failure wipes all data, drafts,
     biologicalState: { effective_energy: 4 },
     insights: { completion_rate: 0.9 },
     readinessData: { checkin: { energy: 4, sleep_hours: 8 } },
-    settings: { end_of_day: '23:30' },
-    endOfDayDraft: '23:30',
+    settings: { end_of_day: '23:30', continuous_work_minutes: 75, recovery_break_minutes: 10 },
+    settingsDraft: { end_of_day: '23:30', continuous_work_minutes: 75, recovery_break_minutes: 10 },
     taskForm: { name: 'Draft Secret Task', duration: '60', difficulty: 4, importance: 5 },
     availabilityForm: { date: '2026-10-30', start_time: '10:00', end_time: '12:00' },
     busyBlockForm: { date: '2026-10-30', start_time: '14:00', end_time: '15:00' },
@@ -2082,8 +2106,8 @@ test('clearing sensitive state on logout or auth failure wipes all data, drafts,
       biologicalState: null,
       insights: null,
       readinessData: null,
-      settings: { end_of_day: '22:00' },
-      endOfDayDraft: '22:00',
+      settings: { end_of_day: '22:00', continuous_work_minutes: 90, recovery_break_minutes: 15 },
+      settingsDraft: { end_of_day: '22:00', continuous_work_minutes: 90, recovery_break_minutes: 15 },
       taskForm: { name: '', difficulty: 3, duration: '30', importance: 3, deadline: '' },
       availabilityForm: { date: '', start_time: '09:00', end_time: '17:00' },
       busyBlockForm: { date: '', start_time: '12:00', end_time: '13:00' },
@@ -2391,35 +2415,6 @@ test('task creation and editing payload includes notes and duration constraints'
   } finally {
     globalThis.fetch = originalFetch
   }
-})
-
-test('theme toggle logic defaults to light and toggles to dark with persistence', () => {
-  const storage = {}
-  const mockLocalStorage = {
-    getItem: (key) => storage[key] || null,
-    setItem: (key, val) => { storage[key] = String(val) },
-  }
-
-  const getInitialTheme = () => mockLocalStorage.getItem('dayplan_theme') || 'light'
-  const toggleTheme = (current) => {
-    const next = current === 'dark' ? 'light' : 'dark'
-    mockLocalStorage.setItem('dayplan_theme', next)
-    return next
-  }
-
-  // 1. Initial theme is light
-  let currentTheme = getInitialTheme()
-  assert.equal(currentTheme, 'light')
-
-  // 2. Toggle to dark
-  currentTheme = toggleTheme(currentTheme)
-  assert.equal(currentTheme, 'dark')
-  assert.equal(mockLocalStorage.getItem('dayplan_theme'), 'dark')
-
-  // 3. Toggle back to light
-  currentTheme = toggleTheme(currentTheme)
-  assert.equal(currentTheme, 'light')
-  assert.equal(mockLocalStorage.getItem('dayplan_theme'), 'light')
 })
 
 test('sessionStorage refresh token management: setRefreshToken, getRefreshToken, clearRefreshToken', () => {

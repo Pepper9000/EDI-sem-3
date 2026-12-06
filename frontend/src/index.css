@@ -344,7 +344,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   align-items: center;
   justify-content: space-between;
   border-bottom: 1px solid var(--border);
-  background: rgba(247, 243, 235, 0.92);
+  background: var(--bg);
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
   backdrop-filter: blur(8px);
   position: sticky;
   top: 0;
@@ -366,6 +367,12 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   color: var(--secondary);
   align-items: center;
   justify-content: center;
+}
+
+.mobile-menu-btn:hover {
+  background: var(--elevated);
+  border-color: var(--primary);
+  color: var(--text);
 }
 
 .header-eyebrow {
@@ -2222,29 +2229,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   overflow-y: auto;
 }
 
-/* Availability Secondary Grid (Cutoff & Horizon Scope) */
-.availability-secondary-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 20px;
-  margin-top: 4px;
-  align-items: stretch;
-}
-
-.cutoff-setting-panel, .horizon-scope-panel {
+.horizon-scope-panel {
   display: flex;
   flex-direction: column;
   height: 100%;
-}
-
-.cutoff-current-badge {
-  background: var(--amber-light);
-  border: 1px solid rgba(217, 130, 43, 0.3);
-  color: var(--amber);
-  padding: 3px 8px;
-  border-radius: var(--radius-sm);
-  font-size: 11px;
-  font-weight: 600;
 }
 
 .horizon-scope-card {
@@ -3032,7 +3020,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   .today-content-columns,
   .tasks-layout-columns,
   .availability-grid-columns,
-  .availability-secondary-grid,
   .readiness-grid-columns,
   .insights-two-cols,
   .feedback-layout-columns {
@@ -3663,6 +3650,72 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 @media (max-width: 600px) {
   .deadline-warning-row {
     flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+.settings-page-content {
+  width: 100%;
+  max-width: 900px;
+  margin: 0 auto;
+}
+
+.settings-panel {
+  padding: 22px 26px;
+}
+
+.settings-section + .settings-section {
+  margin-top: 20px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.settings-theme-field {
+  max-width: 320px;
+}
+
+.settings-fields-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.settings-hint {
+  margin: 10px 0 0;
+  color: var(--secondary);
+  font-size: 12px;
+}
+
+.settings-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 16px;
+}
+
+.settings-account-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.settings-account-row > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+@media (max-width: 600px) {
+  .settings-panel {
+    padding: 18px 16px;
+  }
+
+  .settings-fields-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .settings-account-row {
     align-items: flex-start;
   }
 }
