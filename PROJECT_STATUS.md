@@ -1,6 +1,6 @@
 # PROJECT_STATUS.md — DayPlan (Chronos)
 
-**Overall Status:** M00–M11.1 implementation is complete, including recurring task series, dedicated Settings, persistent per-user recovery preferences, Manual Wearable Snapshot integration, 375px mobile overflow fixes on Tasks and Readiness, dark-theme contrast/pre-paint fixes, and Vitest + React Testing Library foundational component testing (`Header`, `Sidebar`, `RecurrenceFields`, `TasksPage`, `ReadinessPage`, `SettingsPage`). The full backend, Node unit, and Vitest component suites pass.
+**Overall Status:** M00–M11.2 implementation is complete, including recurring task series, dedicated Settings, persistent per-user recovery preferences, Manual Wearable Snapshot integration, 375px mobile overflow fixes on Tasks and Readiness, dark-theme contrast/pre-paint fixes, Vitest + React Testing Library foundational component testing, and isolated Playwright end-to-end testing of critical workflows. The full backend, Node unit, Vitest component, and Playwright E2E suites pass.
 
 ---
 
@@ -71,6 +71,11 @@
   - Added `vitest`, `@testing-library/react`, `@testing-library/user-event`, `@testing-library/jest-dom`, and `jsdom` devDependencies in `frontend/package.json` with `frontend/vitest.config.js` (`jsdom`, `include: ['src/**/*.test.jsx']`) and `frontend/src/vitestSetup.js` (DOM cleanup, `matchMedia`/storage polyfills, and default `fetch` rejection to prevent backend contact).
   - Separated Node test discovery (`test:unit` / `node --test` over `*.test.js` without shell globs) from Vitest (`test:components` / `vitest run` over `*.test.jsx`), and added combined `npm test`.
   - Added 14 real DOM component tests across 6 files: `Header.test.jsx` (3), `Sidebar.test.jsx` (2), `RecurrenceFields.test.jsx` (2), `TasksPage.test.jsx` (3), `ReadinessPage.test.jsx` (2), and `SettingsPage.test.jsx` (2).
+- **M11.2 (Critical Workflow End-to-End Testing):**
+  - Added `@playwright/test` (`1.65.0`, reusing cached Chromium binaries), `frontend/playwright.config.js`, `frontend/e2e/global-setup.js`, `frontend/e2e/helpers/testEnv.js`, and `test:e2e` / `test:all` scripts in `frontend/package.json` (plus Playwright artifact entries in `frontend/.gitignore`).
+  - Configured strict per-run database and auth isolation: each E2E run provisions a unique temporary directory under `os.tmpdir()` (`DAYPLAN_DB_PATH` and generated `DAYPLAN_JWT_SECRET`), verifies Python backend resolution against `db.get_default_db_path()`, `state.get_active_db_path()`, and `auth.get_jwt_secret()` before starting dedicated test servers (`127.0.0.1:18001` / `127.0.0.1:14173`, `reuseExistingServer: false`, loopback `NO_PROXY`), and cleans up temporary files on exit without touching `data/dayplan.db`.
+  - Added 12 Playwright E2E tests across 4 workflow specs: `e2e/auth.spec.js` (4 tests covering password length validation, registration/login/logout, session reload persistence, invalid credentials, expired access token refresh, expired refresh sign-out, and two-context User A/User B isolation), `e2e/tasks-and-recurrence.spec.js` (2 tests covering task CRUD, 500-char notes persistence, completion/reopen/archive, daily count and weekly weekday recurrence, and cancel/single-occurrence/future-series edits & deletes), `e2e/availability-and-calendar.spec.js` (3 tests covering availability creation/deletion, recurring weekly busy blocks with single-date exception deletion, 7-day calendar grid, Move modal cutoff/busy validation, manual lock + automatic reflow, 15-minute drag-and-drop snapping, and drag-to-trash cancel/confirm deletion), and `e2e/readiness-and-settings.spec.js` (3 tests covering manual energy + sleep interval readiness scoring, full Manual Wearable Snapshot lifecycle with Readiness biological-energy breakdown reflection, scheduling preference persistence, light/dark/system theme switching, and logout state wipe).
+  - Documented and fixed a genuine UI defect discovered during recurring series editing in a `1280×720` viewport: `.modal-overlay` and `.modal-card` (`frontend/src/index.css`) lacked vertical scroll containment, pushing the `Edit Task` modal footer (`Save series changes`) outside the viewport when `RecurrenceFields` was expanded (`overflow-y: auto` on `.modal-overlay` and `max-height: calc(100dvh - 40px); overflow-y: auto` on `.modal-card`).
 
 ---
 
@@ -82,7 +87,7 @@
 - **Backend Tests:** `backend/test_api.py`, `backend/tests/test_concurrent_task_ids.py`, `backend/tests/test_history_and_notes.py`, `backend/tests/test_pass1_fixes.py`, `backend/tests/test_deadline_scheduling.py`
 - **Frontend Entry & API Client:** `frontend/src/App.jsx`, `frontend/src/services/api.js`, `frontend/src/services/insights.js`
 - **Frontend Utilities & Pages:** `frontend/src/utils/{helpers,deadlineWarnings,mlInsights}.js`, `frontend/src/components/{RecurrenceFields.jsx,pages/{TodayPage,CalendarPage,TasksPage,AvailabilityPage,ReadinessPage,InsightsPage,FeedbackPage,HistoryPage,HelpPage}.jsx}`, `frontend/src/index.css`
-- **Frontend Tests:** `frontend/src/services/api.test.js`, `frontend/src/utils/deadlineWarnings.test.js`, `frontend/src/utils/mlInsights.test.js`
+- **Frontend Tests:** `frontend/src/services/api.test.js`, `frontend/src/utils/{deadlineWarnings,mlInsights,theme,wearable}.test.js`, `frontend/src/components/{Header,Sidebar,RecurrenceFields}.test.jsx`, `frontend/src/components/pages/{TasksPage,ReadinessPage,SettingsPage}.test.jsx`, and `frontend/e2e/{auth,tasks-and-recurrence,availability-and-calendar,readiness-and-settings}.spec.js`
 
 ---
 
@@ -170,6 +175,14 @@ cd "C:\EDI sem 3\frontend"
 - **M11.1 Production Build (`vite build`):** Passed (37 modules).
 - **M11.1 Full Backend Suite (`pytest -q`):** **231 passed, 0 failed** (3 existing `slowapi` deprecation warnings).
 - **M11.1 Diff Check:** `git diff --check` passed.
+- **M11.2 Node Unit Tests (`npm run test:unit`):** **105 passed, 0 failed**.
+- **M11.2 Vitest Component Tests (`npm run test:components`):** **6 files, 14 passed, 0 failed**.
+- **M11.2 Playwright E2E Tests (`npm run test:e2e`):** **4 specs, 12 passed, 0 failed** (`chromium`).
+- **M11.2 Combined Frontend Tests (`npm run test:all`):** **131 passed, 0 failed** (`105` Node + `14` Vitest + `12` Playwright).
+- **M11.2 Frontend Lint (`oxlint`):** **0 warnings, 0 errors** (44 files, 104 rules).
+- **M11.2 Production Build (`vite build`):** Passed (37 modules).
+- **M11.2 Full Backend Suite (`pytest -q`):** **231 passed, 0 failed** (3 existing `slowapi` deprecation warnings).
+- **M11.2 Diff Check:** `git diff --check` passed.
 
 ---
 
@@ -186,16 +199,15 @@ cd "C:\EDI sem 3\frontend"
 5. **Occurrence exception scope:** A skipped or individually deleted occurrence is permanent; this milestone does not add a per-occurrence restore action or recurrence-specific exception editing.
 
 ### Remaining Product & Test Gaps
-- Zero automated Playwright E2E tests (planned in M11.2–M11.4); `App.jsx`, `TodayPage.jsx`, `CalendarPage.jsx`, `AvailabilityPage.jsx`, `InsightsPage.jsx`, `FeedbackPage.jsx`, `HistoryPage.jsx`, and `HelpPage.jsx` still lack rendered DOM tests.
+- Dedicated responsive (`1440×900`, `375×812`), theme (`light`/`dark`/`system`), calendar alignment, and modal accessibility E2E regression tests are planned for M11.3; `App.jsx`, `TodayPage.jsx`, `CalendarPage.jsx`, `AvailabilityPage.jsx`, `InsightsPage.jsx`, `FeedbackPage.jsx`, `HistoryPage.jsx`, and `HelpPage.jsx` still lack component-level DOM tests.
 - Unused endpoints in UI: `/availability/weekly/preview`, `/readiness/history`.
-- `README.md` is outdated relative to M01–M11.1.
+- `README.md` is outdated relative to M01–M11.2.
 
 ---
 
 ## Prioritized Roadmap & Recommended Next Milestone
-1. **M11.2 (Not Started):** Critical workflow Playwright E2E tests (auth, tasks/recurrence, availability/calendar D&D, readiness/wearable, settings/isolation).
-2. **M11.3 (Not Started):** Responsive (`1440×900`, `375×812`), theme (`light`/`dark`/`system`), calendar alignment, and modal accessibility tests.
-3. **M11.4 (Not Started):** Feedback investigation/regression tests and backend test isolation cleanup (`test_history_and_notes.py`, `test_pass1_fixes.py`).
+1. **M11.3 (Next):** Responsive (`1440×900`, `375×812`), theme (`light`/`dark`/`system`), calendar alignment, and modal accessibility E2E tests.
+2. **M11.4 (Not Started):** Feedback investigation/regression tests and backend test isolation cleanup (`test_history_and_notes.py`, `test_pass1_fixes.py`).
 
 ### M08 Acceptance Criteria
 - M08.1 browser verification covers deadline warnings, Insights ML states, Calendar alignment, logout, and 375px layout; the reported Feedback exception remains unreproduced.

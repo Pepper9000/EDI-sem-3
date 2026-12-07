@@ -2945,6 +2945,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   backdrop-filter: blur(4px);
   display: grid;
   place-items: center;
+  overflow-y: auto;
   z-index: 1000;
   padding: 20px;
 }
@@ -2956,6 +2957,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   padding: 24px;
   width: 100%;
   max-width: 480px;
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
   box-shadow: var(--shadow-lg);
 }
 
