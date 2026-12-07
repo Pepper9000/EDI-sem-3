@@ -13,7 +13,7 @@
 ```powershell
 # Terminal 1 — Backend API (http://127.0.0.1:8000, docs at /docs)
 cd "C:\EDI sem 3\backend"
-.\venv\Scripts\uvicorn.exe main:app --reload --host 127.0.0.1 --port 8000
+.\venv\Scripts\python.exe -m uvicorn main:app --reload --host 127.0.0.1 --port 8000
 
 # Terminal 2 — Frontend Vite (http://localhost:5173)
 cd "C:\EDI sem 3\frontend"
@@ -25,22 +25,25 @@ cd "C:\EDI sem 3\frontend"
 .\node_modules\.bin\vite.cmd build
 
 cd "C:\EDI sem 3\backend"
-.\venv\Scripts\uvicorn.exe main:app --host 127.0.0.1 --port 8000
+.\venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000
 ```
 
 ## Testing & Linting Commands
 ```powershell
-# Backend full suite (uses tmp_path DBs; currently has 7 order-dependent failures — see PROJECT_STATUS.md)
+# Backend full suite (uses isolated tmp_path DBs)
 cd "C:\EDI sem 3\backend"
 .\venv\Scripts\pytest.exe -q
 
-# Backend new test directory isolated
-cd "C:\EDI sem 3\backend"
+# Backend tests/ subdirectory isolated or reversed order
 .\venv\Scripts\pytest.exe tests -q
+.\venv\Scripts\pytest.exe tests test_api.py -q
 
-# Frontend unit & API-mock tests
+# Frontend unit, Vitest component, and Playwright E2E tests
 cd "C:\EDI sem 3\frontend"
-node --test
+npm.cmd run test:unit
+npm.cmd run test:components
+npm.cmd run test:e2e
+npm.cmd run test:all
 
 # Frontend linter
 cd "C:\EDI sem 3\frontend"
@@ -51,5 +54,5 @@ cd "C:\EDI sem 3\frontend"
 1. **Protect Local Data & Secrets:** Never commit, delete, or mutate `data/dayplan.db`, `data/*.db`, or `data/.jwt_secret`. When `DAYPLAN_ENV=production`, `DAYPLAN_JWT_SECRET` (≥32 chars) is required.
 2. **Tenant Isolation:** All DB queries and state mutations must remain strictly scoped to `user_id` (`get_user_state` / `get_current_user`).
 3. **Test Isolation:** `backend/test_api.py` sets `state_module.active_db_path` via `init_state(test_db)`. New tests using `DAYPLAN_DB_PATH` must also set `state_module.set_active_db_path(...)` (or reset it to `None` in teardown) so `get_active_db_path()` does not leak across modules.
-4. **Contract Verification:** There are currently **zero** React component/DOM/E2E tests. Whenever editing frontend pages or backend payloads, verify exact JSON keys against `backend/routes/*.py`, `backend/models/schemas.py`, and `backend/services/scheduler.py`.
+4. **Contract Verification:** Whenever editing frontend pages or backend payloads, verify exact JSON keys against `backend/routes/*.py`, `backend/models/schemas.py`, and `backend/services/scheduler.py`, and keep Vitest component and Playwright E2E suites aligned.
 5. **Scope Hygiene:** Do not edit `docs/deep-research-specification/deep-research-report.md` or `backend/frontend/index.html` unless explicitly requested.

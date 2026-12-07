@@ -1,6 +1,6 @@
 # PROJECT_STATUS.md — DayPlan (Chronos)
 
-**Overall Status:** M00–M11.3 implementation is complete, including recurring task series, dedicated Settings, persistent per-user recovery preferences, Manual Wearable Snapshot integration, responsive `1440×900` & `375×812` containment, light/dark/system theme contrast & native `color-scheme` support, accessible modal/drawer keyboard navigation (`ModalDialog`, `Escape`, focus trapping & restoration, native triggers), Vitest component tests, and isolated Playwright end-to-end suites. The full backend, Node unit, Vitest component, and Playwright E2E suites pass.
+**Overall Status:** M00–M11.4 implementation is complete and verified for final academic demonstration. All planned backend, Node unit, Vitest component, and Playwright E2E suites pass across isolated temporary databases, `README.md` is refreshed against actual implementation, and `data/dayplan.db` remains untouched.
 
 ---
 
@@ -81,6 +81,11 @@
   - **Semantic & Keyboard Fixes (`TasksPage.jsx`, `CalendarPage.jsx`, `AvailabilityPage.jsx`, `ReadinessPage.jsx`, `HelpPage.jsx`):** Replaced the clickable `<div onClick>` Completed Archive header in `TasksPage.jsx` with a native `<button aria-expanded>` toggle; added `e.preventDefault()` on `Space`, nested-button event guards, `aria-label`s, and `:focus-visible` outlines on `.calendar-task-block` and `.unscheduled-card` (plus `textarea`); added `role="region"` (`Task details`), `aria-expanded` / `aria-pressed` states on Availability & Readiness toggles, and `aria-hidden="true"` on decorative chevrons/header SVGs.
   - **Responsive & Theme Contrast Fixes (`frontend/src/index.css`):** Resolved `1440×900` calendar horizontal clip (`727px` 7-column min-width vs `840px`), `375×812` mobile overflow on Header (`.header-right` wrap), Availability (`weekday-header-row`, `weekday-presets-row`, `busy-row-card` wrap), History empty actions, `panel-heading`, `focus-task-header`, `ml-status-row`, and `modal-actions`; added `color-scheme: light/dark`, dark-mode root tokens, dark `.calendar-hour-line`/`.horizon-bar-track`/`.sidebar-backdrop`/hover overrides, WCAG AA `--btn-primary-bg`/`--btn-secondary-bg`/`--accent-text`/`--muted` contrast improvements, and dark banner text `#F28B9B`.
   - **Regression Suites Added:** `frontend/e2e/responsive-and-theme.spec.js` (`4` E2E tests covering `1440×900` & `375×812` overflow across Auth + all 10 pages, light/dark/system pre-paint reload + contrast ratios, and keyboard/dialog `Escape`/trap/restoration), `frontend/src/components/ModalDialog.test.jsx` (`2` tests), `frontend/src/components/pages/CalendarPage.test.jsx` (`2` tests), and mobile drawer keyboard test in `frontend/src/components/Sidebar.test.jsx` (`+1` test).
+- **M11.4 (Feedback Reliability, Test Isolation & Final Release Readiness):**
+  - **Feedback Persistence, History Key Stability & Insights Sync:** Added optional `id` and `created_at` fields to `Feedback` (`backend/models/schemas.py`), additive `created_at` migration & UTC ISO timestamp recording in `backend/services/db.py`, returned persisted `Feedback` metadata from `POST/GET /feedback` (`backend/routes/feedback.py`), replaced unstable reversed-array index keys in `FeedbackPage.jsx` with deterministic ID/timestamp keys, and updated `handleFeedbackSubmit` in `App.jsx` to refresh `getMlStatus()` and `getMlEvaluation()` alongside `getFeedback()` and `getProductivityInsights()`.
+  - **Clock Minute-Rollover Race Fix (`frontend/src/App.jsx`):** Stabilized `initialSleep` with a lazy `useState(() => getDefaultSleepInterval(pageDate))` initializer so system clock minute transitions (`XX:XX:00`) during renders no longer invalidate `clearSensitiveState` or re-trigger `initAuth()` / `loadDashboard()` and overwrite active drafts.
+  - **Backend Test Isolation Hardening:** Updated `isolated_client` fixtures in `backend/tests/test_history_and_notes.py` and `backend/tests/test_pass1_fixes.py` to save/restore `state_module.active_db_path`, set isolated `DAYPLAN_JWT_SECRET`, clear `DAYPLAN_ENV`, reset `auth.reset_jwt_secret_cache()` and `limiter.reset()`, and added a backend persistence/migration regression test (`test_feedback_persists_id_and_created_at_and_migrates_legacy_table`).
+  - **Feedback Tests & Documentation Refresh:** Added `frontend/src/components/pages/FeedbackPage.test.jsx` (`2` Vitest tests) and `frontend/e2e/feedback-and-insights.spec.js` (`1` Playwright E2E test covering validation, chips/rating/`actual_duration`/Enter submit, text selection across live rerenders, persisted timestamps, and Insights + ML sample counter updates); rewrote `README.md` with accurate architecture, env vars, DB initialization, CLI/startup commands (`.\venv\Scripts\python.exe -m uvicorn`), EDI mapping, limitations, and demo walkthrough.
 
 ---
 
@@ -89,10 +94,10 @@
 - **Schemas & Persistence:** `backend/models/schemas.py`, `backend/services/db.py`, `backend/services/recurrence.py` (SQLite WAL, `data/dayplan.db` default, override via `DAYPLAN_DB_PATH`)
 - **State, Readiness, Insights & Scheduling:** `backend/services/state.py`, `backend/services/readiness.py`, `backend/services/insights.py`, `backend/services/scheduler.py`
 - **ML Pipeline & Evaluation:** `backend/ml/personalization.py` (`StandardScaler -> LogisticRegression` on `[energy, difficulty, duration]`; LOOCV gated at `>= 10` records and `>= 2` per class)
-- **Backend Tests:** `backend/test_api.py`, `backend/tests/test_concurrent_task_ids.py`, `backend/tests/test_history_and_notes.py`, `backend/tests/test_pass1_fixes.py`, `backend/tests/test_deadline_scheduling.py`
+- **Backend Tests:** `backend/test_api.py`, `backend/tests/{test_concurrent_task_ids,test_deadline_scheduling,test_history_and_notes,test_pass1_fixes,test_recurring_tasks,test_user_settings,test_wearable_integration}.py`
 - **Frontend Entry & API Client:** `frontend/src/App.jsx`, `frontend/src/services/api.js`, `frontend/src/services/insights.js`
-- **Frontend Utilities & Pages:** `frontend/src/utils/{helpers,deadlineWarnings,mlInsights}.js`, `frontend/src/components/{ModalDialog.jsx,RecurrenceFields.jsx,pages/{TodayPage,CalendarPage,TasksPage,AvailabilityPage,ReadinessPage,InsightsPage,FeedbackPage,HistoryPage,HelpPage}.jsx}`, `frontend/src/index.css`
-- **Frontend Tests:** `frontend/src/services/api.test.js`, `frontend/src/utils/{deadlineWarnings,mlInsights,theme,wearable}.test.js`, `frontend/src/components/{Header,ModalDialog,Sidebar,RecurrenceFields}.test.jsx`, `frontend/src/components/pages/{CalendarPage,TasksPage,ReadinessPage,SettingsPage}.test.jsx`, and `frontend/e2e/{auth,tasks-and-recurrence,availability-and-calendar,readiness-and-settings,responsive-and-theme}.spec.js`
+- **Frontend Utilities & Pages:** `frontend/src/utils/{helpers,deadlineWarnings,mlInsights,theme,wearable}.js`, `frontend/src/components/{Header.jsx,ModalDialog.jsx,RecurrenceFields.jsx,Sidebar.jsx,pages/{TodayPage,CalendarPage,TasksPage,AvailabilityPage,ReadinessPage,InsightsPage,FeedbackPage,HistoryPage,HelpPage,SettingsPage}.jsx}`, `frontend/src/index.css`
+- **Frontend Tests:** `frontend/src/services/api.test.js`, `frontend/src/utils/{deadlineWarnings,mlInsights,theme,wearable}.test.js`, `frontend/src/components/{Header,ModalDialog,Sidebar,RecurrenceFields}.test.jsx`, `frontend/src/components/pages/{CalendarPage,FeedbackPage,TasksPage,ReadinessPage,SettingsPage}.test.jsx`, and `frontend/e2e/{auth,tasks-and-recurrence,availability-and-calendar,feedback-and-insights,readiness-and-settings,responsive-and-theme}.spec.js`
 
 ---
 
@@ -124,7 +129,7 @@ cd "C:\EDI sem 3\frontend"
 
 # Separate dev servers
 cd "C:\EDI sem 3\backend"
-.\venv\Scripts\uvicorn.exe main:app --reload --host 127.0.0.1 --port 8000
+.\venv\Scripts\python.exe -m uvicorn main:app --reload --host 127.0.0.1 --port 8000
 cd "C:\EDI sem 3\frontend"
 .\node_modules\.bin\vite.cmd
 ```
@@ -196,13 +201,22 @@ cd "C:\EDI sem 3\frontend"
 - **M11.3 Production Build (`vite build`):** Passed (38 modules).
 - **M11.3 Full Backend Suite (`pytest -q`):** **231 passed, 0 failed** (3 existing `slowapi` deprecation warnings).
 - **M11.3 Diff Check:** `git diff --check` passed.
+- **M11.4 Node Unit Tests (`npm run test:unit`):** **105 passed, 0 failed**.
+- **M11.4 Vitest Component Tests (`npm run test:components`):** **9 files, 21 passed, 0 failed**.
+- **M11.4 Playwright E2E Tests (`npm run test:e2e`):** **6 specs, 17 passed, 0 failed** (`chromium`).
+- **M11.4 Combined Frontend Tests (`npm run test:all`):** **143 passed, 0 failed** (`105` Node + `21` Vitest + `17` Playwright).
+- **M11.4 Frontend Lint (`oxlint`):** **0 warnings, 0 errors** (50 files, 104 rules).
+- **M11.4 Production Build (`vite build`):** Passed (38 modules).
+- **M11.4 Single-Process Startup Smoke Check:** `.\venv\Scripts\python.exe -m uvicorn main:app` served `GET /health` (`200 {"status":"ok"}`) and `GET /` (`200` compiled SPA HTML) against an isolated temp DB.
+- **M11.4 Full Backend Suite (`pytest -q` & `pytest tests test_api.py -q`):** **232 passed, 0 failed** in both default and reversed orders (3 existing `slowapi` deprecation warnings).
+- **M11.4 Diff Check:** `git diff --check` passed.
 
 ---
 
 ## Known Defects vs. Scheduler & Product Limitations
 
 ### Confirmed UI / Runtime Defect
-1. **Feedback Page `IndexSizeError` (Unreproduced):** The reported `Range.setEnd` exception did not recur during one focused browser session covering Feedback navigation, task/answer selection, submission, and history rendering. The cause remains unconfirmed; no speculative source change was made.
+1. **Feedback Page `IndexSizeError` (Unreproduced):** Neither code inspection (zero `Range.setEnd` / `setSelectionRange` calls in `frontend/src`) nor M08.1/M11.4 browser and text-selection rerender tests reproduced `IndexSizeError`. The root cause remains unconfirmed; no speculative workaround was introduced. Unstable history keys and missing `created_at` fields were resolved cleanly.
 
 ### Known Scheduler Limitations (Design Scope, Not Defects)
 1. **Fixed Manual Placements:** Manual tasks remain locked and are never split or moved. An existing manual placement longer than 90 minutes cannot be interrupted by an inserted recovery break; automatic capacity is reserved around manual intervals where possible.
@@ -212,15 +226,14 @@ cd "C:\EDI sem 3\frontend"
 5. **Occurrence exception scope:** A skipped or individually deleted occurrence is permanent; this milestone does not add a per-occurrence restore action or recurrence-specific exception editing.
 
 ### Remaining Product & Test Gaps
-- Dedicated component-level DOM tests are still missing for `App.jsx`, `TodayPage.jsx`, `AvailabilityPage.jsx`, `InsightsPage.jsx`, `FeedbackPage.jsx`, `HistoryPage.jsx`, and `HelpPage.jsx` (covered end-to-end by Playwright layout/theme/workflow suites).
-- Nested interactive button structure inside `.calendar-task-block` and `.unscheduled-card` (`CalendarPage.jsx`) was stabilized for keyboard isolation and focus styling, though refactoring those cards into non-nested sibling triggers remains a cleaner future enhancement.
-- Unused endpoints in UI: `/availability/weekly/preview`, `/readiness/history`.
-- `README.md` is outdated relative to M01–M11.3.
+- Dedicated component-level Vitest DOM suites remain absent for `App.jsx`, `TodayPage.jsx`, `AvailabilityPage.jsx`, `InsightsPage.jsx`, `HistoryPage.jsx`, and `HelpPage.jsx` (covered end-to-end by Playwright suites).
+- Nested interactive button structure inside `.calendar-task-block` and `.unscheduled-card` (`CalendarPage.jsx`) stays wrapped for layout preservation (keyboard events guarded) and remains a future cleanup candidate.
+- Unused `recharts` dependency in `frontend/package.json` and unused endpoints in UI (`/availability/weekly/preview`, `/readiness/history`).
 
 ---
 
 ## Prioritized Roadmap & Recommended Next Milestone
-1. **M11.4 (Next):** Feedback investigation/regression tests and backend test isolation cleanup (`test_history_and_notes.py`, `test_pass1_fixes.py`).
+1. **M00–M11.4 Complete:** Ready for academic demonstration and release review. Future extensions (`docs/deep-research-specification/deep-research-report.md`): real wearable SDK synchronization, offline hyperparameter tuning, and refactoring nested calendar card buttons.
 
 ### M08 Acceptance Criteria
 - M08.1 browser verification covers deadline warnings, Insights ML states, Calendar alignment, logout, and 375px layout; the reported Feedback exception remains unreproduced.

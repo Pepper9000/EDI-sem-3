@@ -200,7 +200,7 @@ function App() {
   const [mlStatusState, setMlStatusState] = useState(null)
   const [mlEvaluationState, setMlEvaluationState] = useState(null)
   const [readinessData, setReadinessData] = useState(null)
-  const initialSleep = getDefaultSleepInterval(pageDate)
+  const [initialSleep] = useState(() => getDefaultSleepInterval(pageDate))
   const [readinessForm, setReadinessForm] = useState({
     date: pageDate,
     energy: 3,
@@ -981,12 +981,16 @@ function App() {
         actual_duration: '',
       })
       setStatusMessage(result.message)
-      const [updatedFeedback, updatedInsights] = await Promise.all([
+      const [updatedFeedback, updatedInsights, mlStatusRes, mlEvalRes] = await Promise.all([
         api.getFeedback(),
         api.getProductivityInsights().catch(() => null),
+        api.getMlStatus().then((data) => ({ data, error: null })).catch((err) => ({ data: null, error: err?.message || 'Unable to load ML model status.' })),
+        api.getMlEvaluation().then((data) => ({ data, error: null })).catch((err) => ({ data: null, error: err?.message || 'Unable to load ML evaluation.' })),
       ])
       setFeedback(updatedFeedback)
       setInsights(updatedInsights)
+      setMlStatusState(mlStatusRes)
+      setMlEvaluationState(mlEvalRes)
     })
   }
 

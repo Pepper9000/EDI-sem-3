@@ -11,9 +11,13 @@ from fastapi.testclient import TestClient
 
 from main import app
 from models.schemas import Task, Availability, DailyCheckIn
-from services import auth, db, scheduler
+from services import auth, db, scheduler, state as state_module
+from services.limiter import limiter
 from services.state import UserState
 from services.scheduler import generate_schedule_payload
+
+
+TEST_JWT_SECRET = "test-pass1-fixes-isolated-secret-32-chars"
 
 
 def create_auth_headers(user_id: int, username: str) -> dict[str, str]:
@@ -39,11 +43,22 @@ def create_test_user(test_db: Path, username: str, email: str) -> tuple[int, dic
 def isolated_client(tmp_path: Path, monkeypatch):
     test_db = tmp_path / "test_dayplan.db"
     planning_date = date.today()
+    previous_db_path = state_module.active_db_path
+    monkeypatch.delenv("DAYPLAN_ENV", raising=False)
     monkeypatch.setenv("DAYPLAN_DB_PATH", str(test_db))
+    monkeypatch.setenv("DAYPLAN_JWT_SECRET", TEST_JWT_SECRET)
     monkeypatch.setattr(scheduler, "_local_now", lambda: datetime.combine(planning_date, time(8, 0)))
+    auth.reset_jwt_secret_cache()
+    limiter.reset()
     db.init_db(test_db)
+    state_module.set_active_db_path(test_db)
     client = TestClient(app)
-    return client, test_db
+    try:
+        yield client, test_db
+    finally:
+        state_module.set_active_db_path(previous_db_path)
+        auth.reset_jwt_secret_cache()
+        limiter.reset()
 
 
 def test_energy_levels_persistence_every_level(isolated_client):

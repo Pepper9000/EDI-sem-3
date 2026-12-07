@@ -15,15 +15,15 @@ router = APIRouter()
 @router.post("/feedback")
 def add_feedback(feedback: Feedback, user_state: UserState = Depends(get_user_state)):
     try:
-        db.add_feedback(feedback, user_id=user_state.user_id, db_path=user_state.db_path)
+        saved_feedback = db.add_feedback(feedback, user_id=user_state.user_id, db_path=user_state.db_path)
     except Exception as exc:
         logger.error("Database error recording feedback: %s", exc)
         raise HTTPException(
             status_code=500,
             detail="Database error: An internal database error occurred.",
         ) from exc
-    user_state.feedback_data.append(feedback)
-    return {"message": "Feedback recorded successfully", "feedback": feedback}
+    user_state.feedback_data.append(saved_feedback)
+    return {"message": "Feedback recorded successfully", "feedback": saved_feedback}
 
 
 @router.get("/feedback")

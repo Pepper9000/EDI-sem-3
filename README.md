@@ -1,189 +1,207 @@
-# DayPlan
+# DayPlan (Chronos)
 
-> Adaptive, energy- and readiness-aware seven-day personal task planner.
+> Adaptive, deadline- and readiness-aware seven-day personal task planner built with FastAPI, SQLite, scikit-learn, and React 19.
 
-DayPlan is a personal productivity and scheduling application designed to align daily workloads with biological readiness, personal energy levels, and time constraints. Rather than packing tasks into rigid calendars, DayPlan uses a strict seven-consecutive-day horizon to find feasible slots within user-defined availability windows, balancing deadlines, importance, task difficulty, and daily readiness.
+DayPlan helps users organize tasks across a strict seven-consecutive-day horizon while balancing hard constraints (availability windows, busy blocks, end-of-day cutoff, deadlines, and recurring rules) alongside recovery intervals, circadian slot alignment, self-reported readiness, and historical task outcome analytics.
 
 ---
 
 ## Architecture Overview
 
-DayPlan operates as a lightweight, local client-server application:
+DayPlan runs as a multi-tenant local client–server web application:
 
-- **Frontend:** Single-page application built with **React 19** (`^19.2.8`), **Vite** (`^8.3.0`), **Recharts** (`^3.10.1`), and **Tailwind CSS v4** (`^4.3.3`), with linting via **Oxlint** (`^1.81.0`). Communicates with the backend over REST JSON endpoints.
-- **Backend:** **FastAPI** (`>=0.115.0`) service in Python 3.14 running on **Uvicorn** (`>=0.30.0`), utilizing **Pydantic v2** (`>=2.10.0`) for request/response validation and **scikit-learn** (`>=1.5.0`) for feedback learning.
-- **Persistence:** Local **SQLite** database (`data/dayplan.db`) via Python's standard library `sqlite3` in Write-Ahead Logging (WAL) mode with foreign keys enabled (`PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;`).
+- **Frontend:** React 19 (`^19.2.8`) + Vite (`^8.3.0`) + Tailwind CSS v4 (`^4.3.3`), linted with Oxlint (`^1.81.0`). State hydrates through a Bearer JWT REST client ([api.js](frontend/src/services/api.js)) with transparent refresh-token rotation stored in `sessionStorage`. (`recharts` is listed in `package.json` but currently unused in UI components.)
+- **Backend:** Python `3.14.2`, FastAPI (`>=0.115.0`), Pydantic v2 (`>=2.10.0`), Uvicorn (`>=0.30.0`), `pwdlib[argon2]`, `PyJWT`, `slowapi`, and `scikit-learn` (`>=1.5.0`). Entry point: `backend/main.py` (`app = FastAPI(title="Chronos", version="1.0.0")`), which also serves the built SPA from `frontend/dist/` in single-process mode.
+- **Persistence:** SQLite (`data/dayplan.db` by default, configurable via `DAYPLAN_DB_PATH`) in WAL mode with `PRAGMA foreign_keys = ON`. All domain records are scoped per user (`user_id` foreign keys) and automatically initialized/migrated by `backend/services/db.py`.
 
-```
+```text
 EDI sem 3/
-├── backend/                  # FastAPI REST service and scheduling engine
-│   ├── main.py               # API entry point and static frontend serving
-│   ├── models/schemas.py     # Pydantic schemas (Task, DailyCheckIn, Feedback, etc.)
-│   ├── routes/               # Modular route handlers (tasks, readiness, availability, etc.)
-│   ├── services/             # Core business logic (scheduler, readiness, db, state, insights)
-│   ├── ml/personalization.py # Logistic Regression feedback-learning path
-│   ├── test_api.py           # Backend pytest suite (59 tests)
-│   └── requirements.txt      # Python runtime dependencies
-├── frontend/                 # React 19 Vite application
-│   ├── src/                  # App components and CSS
-│   ├── src/services/api.js   # REST API client
-│   ├── src/services/insights.js # Client-side readiness & insights heuristics
-│   ├── src/services/api.test.js # Frontend test suite (25 tests)
-│   ├── package.json          # Node dependencies and scripts
-│   └── vite.config.js        # Vite build configuration
-├── data/dayplan.db           # Persistent SQLite database
-└── docs/                     # Project documentation and specifications
-    └── deep-research-specification/ # Preserved theoretical Chronos research report
+├── backend/
+│   ├── main.py                      # FastAPI entry point, CORS, static SPA serving, /schedule
+│   ├── cli/bootstrap_owner.py       # One-time CLI to claim legacy users.id = 1
+│   ├── ml/personalization.py        # StandardScaler + LogisticRegression + LOOCV evaluation
+│   ├── models/schemas.py            # Pydantic v2 request/response contracts
+│   ├── routes/                      # auth, availability, energy, feedback, readiness, settings, tasks
+│   ├── services/                    # auth, db, insights, limiter, readiness, recurrence, scheduler, state
+│   ├── tests/                       # Isolated pytest feature/regression modules (7 files)
+│   ├── test_api.py                  # Core API & scheduler pytest suite
+│   ├── requirements.txt             # Production Python dependencies
+│   └── requirements-dev.txt         # Dev/test dependencies (pytest, httpx)
+├── frontend/
+│   ├── index.html                   # Pre-paint theme resolver & SPA mount
+│   ├── src/
+│   │   ├── App.jsx                  # Root auth, dashboard hydration, modals, routing
+│   │   ├── components/              # Header, Sidebar, ModalDialog, RecurrenceFields, 10 workspace pages
+│   │   ├── services/                # REST API client & client-side insights helper
+│   │   ├── utils/                   # deadlineWarnings, helpers, mlInsights, theme, wearable
+│   │   └── index.css                # Light/dark tokens, responsive layout, calendar & modal styles
+│   ├── e2e/                         # Isolated Playwright E2E specs (5 files) + global setup
+│   ├── playwright.config.js         # Dedicated-port ephemeral DB Playwright runner
+│   ├── vitest.config.js             # Vitest + jsdom React Testing Library config
+│   └── package.json                 # Node scripts & frontend dependencies
+├── data/                            # Local runtime SQLite DB & .jwt_secret (not committed)
+├── docs/deep-research-specification/ # Theoretical Chronos research specification
+├── AGENTS.md                        # Repository engineering guidelines
+└── PROJECT_STATUS.md                # Milestone ledger & verified test results
 ```
 
 ---
 
 ## Implemented Features
 
-### 1. Seven-Day Scheduler & Date Horizon
-- **Strict Seven-Day Horizon:** Schedules across today and the subsequent 6 calendar days (exactly 7 consecutive dates). Future dates beyond the horizon or past dates are rejected.
-- **Date Selection & Weekly Overview:** View detailed schedules for any individual date in the horizon (`GET /schedule?date=YYYY-MM-DD`) or inspect the 7-day overview card grid.
-- **Single Placement Guarantee:** Tasks are scheduled at most once across the entire 7-day planning horizon.
-
-### 2. Constraints & Slot Optimization
-- **Availability Merging & Deduplication:** Overlapping or duplicate availability windows are merged and deduplicated.
-- **Busy-Time Subtraction:** Configured busy blocks (`time_blocks`) are subtracted from availability to determine true free intervals.
-- **End-of-Day Cutoff:** Tasks cannot be placed past the configured end-of-day cutoff time (configurable between `17:00` and `23:59`, default `22:00`).
-- **Deadline Enforcement:** Hard constraint ensuring tasks are never scheduled past their deadline date. If a task cannot fit before its deadline, it is flagged as unscheduled with an explicit reason.
-- **Non-Overlapping Intervals:** Sequential interval placement prevents task collisions, snapping to 15-minute increments.
-- **Recovery Breaks:** Automatic 15-minute recovery breaks are inserted into schedule gaps of 30 minutes or greater between tasks.
-
-### 3. Manual Calendar Placements & Trash Deletion
-- **Drag-and-Drop Rescheduling:** Interactive calendar grid with 15-minute slot snapping. Moves are validated for deadline compatibility, availability fit, cutoff limits, and collisions before saving.
-- **Placement Persistence:** Manual task placements persist to SQLite (`manual_placements` table) and take precedence over automated greedy placement during schedule recalculation.
-- **Calendar Trash Bin:** Dragging any scheduled or unscheduled task to the sidebar trash bin removes it from SQLite and clears its placements.
-- **Weekly Bulk Availability:** Create recurring availability windows across multiple weekdays in a single action, complete with preview and duplicate detection.
-
-### 4. Readiness V1 Assessment & Persistent Check-In
-- **0–100 Readiness Heuristic:** Evaluates self-reported energy (1–5), sleep duration (0–24h), and sleep quality (1–5) into a normalized score.
-- **Dynamic Weight Rebalancing:**
-  - Complete check-in (Energy + Duration + Quality): 40% energy, 35% sleep duration, 25% sleep quality.
-  - Partial check-ins: Automatically normalizes available input weights (e.g. Energy 55% / Sleep Duration 45% when quality is omitted; 100% Energy for baseline check-ins).
-- **SQLite Persistence:** Check-ins survive backend restarts via the `readiness_checkins` table.
-- **Scheduling Influence:** Today's readiness score biases task selection toward demanding tasks when readiness is high ($\ge 70$) and lighter tasks when readiness is low ($< 40$). Hard constraints (deadlines, availability) strictly take precedence.
-- **Future Dates Unknown:** Upcoming days (Day 2 to 7) remain classified as unknown readiness with explicit notes; the system does not invent future biological states.
-- **Transparent Disclaimers:** Clear UI and API notices that readiness is an unvalidated planning heuristic, not a medical or cognitive measurement.
-
-### 5. Task Outcomes & Productivity Insights
-- **Rich Outcome Feedback:** Logs completion status (`completed`, `partial`, `skipped`), actual duration, importance, rating (1–5), difficulty perception, timing feedback, and energy impact.
-- **Productivity Analytics:** Evaluates planned vs. actual duration estimation variance and computes completion rates for energy-matched vs. mismatched sessions with a minimum sample size gate ($N \ge 5$).
+1. **Multi-User Authentication & Tenant Isolation**
+   - Registration, login, and logout (`POST /auth/register`, `/auth/login`, `/auth/refresh`, `/auth/logout`, `GET /auth/me`) with Argon2id password hashing, 12-character minimum passwords, HS256 JWT access/refresh tokens, server-side `token_version` revocation, and `slowapi` rate limiting.
+   - Strict `user_id` isolation across tasks, availability, time blocks, settings, readiness check-ins, wearable snapshots, and feedback.
+2. **Task Queue, Notes, History & Recurring Series**
+   - Full CRUD + in-place task editing (`PUT /tasks/{id}` with HTTP 409 manual-placement conflict protection), 500-character task notes, completion toggling (`PATCH /tasks/{id}/completion`), and 30-day completion history (`HistoryPage`).
+   - Recurring task series (`daily`, `weekly` weekdays, or `custom` intervals with `never`, `date`, or `count` limits) materialized idempotently across the 7-day horizon via `recurrence_series` with single-occurrence vs. future-series edits/deletes.
+3. **Deadline-Aware Scheduling & Adaptive Reflow**
+   - Strict 7-day planning horizon (`today` through `today + 6`) with availability window merging, busy-block subtraction, configurable end-of-day cutoff (`17:00`–`23:59`), and same-day elapsed-time clipping to the next 15-minute boundary.
+   - Individual & cumulative Earliest-Deadline-First (EDF) feasibility protection, `deadline_status` (`missed`, `at_risk`, `tight`, `on_track`, `unknown`, `none`) and `deadline_slack_minutes` warnings, deterministic circadian slot matching, proactive recovery break reservation (user-configurable continuous work `30`–`240` min and break `5`–`60` min), and automatic reflow around locked manual placements.
+4. **Interactive 7-Day Calendar & Availability Management**
+   - Single-date and weekly recurring availability windows plus single-date and weekly recurring busy commitments with per-date exception deletion.
+   - Calendar grid with 15-minute drag-and-drop snapping, keyboard-accessible `Move…` modal, manual lock badges, and sidebar trash deletion with confirmation.
+5. **Daily Readiness & Manual Wearable Snapshot**
+   - 0–100 readiness heuristic (`calculate_readiness`) combining manual energy (1–5) with optional sleep duration/quality/start-end times and dynamic weight normalization; future days remain explicitly unknown.
+   - **Manual Wearable Snapshot** (`POST`/`GET`/`DELETE /wearable-data`) accepting manually entered metrics (`sleep_hours`, `resting_heart_rate`, `hrv`, `steps`, `active_minutes`) to compute a **heuristic wearable energy estimate** reflected in Readiness's Biological Energy Breakdown. **No physical smartwatch or Health Connect / HealthKit sync is connected.**
+6. **Outcome Feedback, Productivity Insights & Local ML Evaluation**
+   - Timestamped task feedback records (`id`, `created_at`, completion status, difficulty/timing fit, satisfaction rating, actual duration, energy impact).
+   - Completion/on-time KPIs, planned-vs.-actual duration variance, energy compatibility metrics, and a `scikit-learn` `StandardScaler -> LogisticRegression` pipeline with Leave-One-Out Cross-Validation (LOOCV) gated at `>= 10` samples and `>= 2` outcomes per class (`GET /ml-status`, `GET /ml/evaluation`).
+7. **Themes, Responsive Layout & Accessibility**
+   - Light, Dark, and System themes with zero-flash pre-paint resolution (`frontend/index.html`) and native `color-scheme` alignment.
+   - Desktop (`1440×900`) and mobile (`375×812`) layouts, WCAG AA contrast tokens, accessible modal/drawer focus trapping, `Escape` dismissal, focus restoration, and keyboard controls (`ModalDialog.jsx`).
 
 ---
 
-## Getting Started
+## Setup, Environment Variables & Database Initialization
 
 ### Prerequisites
+- **Python:** 3.11+ (verified on Python `3.14.2`) with virtual environment at `backend/venv`
+- **Node.js & npm:** Node `20+` (verified on `v24.19.0`, npm `11.17.0`)
 
-- **Python:** 3.11+ (verified on Python 3.14.2)
-- **Node.js:** 20+ (verified on Node.js v24.19.0)
-- **PowerShell / Terminal** on Windows
-
----
-
-### Startup Instructions
-
-#### Option A: Running Development Servers (Recommended)
-
-Run the backend and frontend in separate terminals:
-
-**Terminal 1 — Backend API:**
+### Install Dependencies
 ```powershell
+# Backend
 cd "C:\EDI sem 3\backend"
-.\venv\Scripts\uvicorn.exe main:app --reload --host 127.0.0.1 --port 8000
-```
-*The FastAPI REST API will be available at `http://127.0.0.1:8000` (interactive documentation at `http://127.0.0.1:8000/docs`).*
+.\venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 
-**Terminal 2 — Frontend Application:**
-```powershell
+# Frontend
 cd "C:\EDI sem 3\frontend"
-npm.cmd run dev
+npm.cmd install
 ```
-*(If PowerShell script execution restricts `npm`, invoke Vite directly via `.\node_modules\.bin\vite.cmd`)*
 
-*The Vite development server will open at `http://localhost:5173`.*
+### Environment Variables
+
+| Variable | Component | Default | Description |
+| --- | --- | --- | --- |
+| `DAYPLAN_ENV` | Backend | unset | Set to `production` to enforce fail-closed `DAYPLAN_JWT_SECRET` startup checks. |
+| `DAYPLAN_JWT_SECRET` | Backend | `<db_dir>/.jwt_secret` | HS256 signing key (`>= 32` chars, `>= 4` unique chars). Required when `DAYPLAN_ENV=production`. |
+| `DAYPLAN_JWT_EXPIRE_MINUTES` | Backend | `30` | Access token lifetime in minutes. |
+| `DAYPLAN_JWT_REFRESH_EXPIRE_DAYS` | Backend | `7` | Refresh token lifetime in days. |
+| `DAYPLAN_DB_PATH` | Backend | `data/dayplan.db` | SQLite database file path override (used for isolated test runs). |
+| `DAYPLAN_ALLOWED_ORIGINS` | Backend | localhost origins (`5173`, `3000`, `8000`) | Comma-separated CORS allowlist. |
+| `DAYPLAN_FRONTEND_URL` | Backend | `http://127.0.0.1:5173` | Redirect URL for `GET /` when `frontend/dist/index.html` is absent. |
+| `VITE_API_BASE_URL` | Frontend | `http://127.0.0.1:8000` | Backend REST base URL consumed at Vite build/dev time. |
+
+### Database Initialization & Legacy Owner CLI
+- SQLite tables, WAL pragmas, and schema migrations are initialized automatically by `db.init_db()` on `/auth/register`, `/auth/login`, `UserState.load`, and `state.init_state()`.
+- To bootstrap credentials for a pre-multi-tenant database's `users.id = 1` (`legacy_owner`) record:
+  ```powershell
+  cd "C:\EDI sem 3\backend"
+  .\venv\Scripts\python.exe -m cli.bootstrap_owner --username owner
+  ```
+  Supports `--username` (`-u`), `--email` (`-e`), `--db-path`, and `--non-interactive`.
 
 ---
 
-#### Option B: Single-Process Production Mode
+## Startup Commands
 
-You can also run DayPlan from a single backend process by serving the pre-built frontend:
-
-1. Build the frontend production bundle:
-   ```powershell
-   cd "C:\EDI sem 3\frontend"
-   .\node_modules\.bin\vite.cmd build
-   ```
-2. Start the backend:
-   ```powershell
-   cd "C:\EDI sem 3\backend"
-   .\venv\Scripts\uvicorn.exe main:app --host 127.0.0.1 --port 8000
-   ```
-3. Open `http://127.0.0.1:8000/` in your browser. FastAPI will serve the compiled React SPA and static assets directly.
-
----
-
-## Verification & Testing
-
-All test suites and checks run locally without external service dependencies:
-
-### 1. Backend Automated Tests (Pytest)
+### Option A — Separate Dev Servers (Recommended for Development)
 ```powershell
+# Terminal 1 — Backend API (http://127.0.0.1:8000, Swagger docs at /docs)
 cd "C:\EDI sem 3\backend"
-.\venv\Scripts\pytest.exe -v
-```
-- **Test Suite:** 59 passing tests in `backend/test_api.py`.
-- **Safety:** An autouse fixture redirects the database to a disposable temporary SQLite file (`tmp_path / "test_dayplan.db"`), ensuring user data in `data/dayplan.db` is never modified or cleared during testing.
+.\venv\Scripts\python.exe -m uvicorn main:app --reload --host 127.0.0.1 --port 8000
 
-### 2. Frontend Automated Tests (Node Test Runner)
-```powershell
+# Terminal 2 — Frontend Vite Dev Server (http://localhost:5173)
 cd "C:\EDI sem 3\frontend"
-node --test
+.\node_modules\.bin\vite.cmd
 ```
-- **Test Suite:** 25 passing unit and integration tests in `frontend/src/services/api.test.js`.
 
-### 3. Frontend Linting (Oxlint)
-```powershell
-cd "C:\EDI sem 3\frontend"
-.\node_modules\.bin\oxlint.cmd
-```
-- **Result:** 0 warnings, 0 errors across 104 rules.
-
-### 4. Frontend Production Build
+### Option B — Single-Process Mode (Recommended for Demo)
 ```powershell
 cd "C:\EDI sem 3\frontend"
 .\node_modules\.bin\vite.cmd build
+
+cd "C:\EDI sem 3\backend"
+.\venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000
 ```
-- **Result:** Generates optimized bundles in `frontend/dist/`.
+Open `http://127.0.0.1:8000/` in your browser. FastAPI serves the compiled React SPA directly.
 
 ---
 
-## Current Limitations
+## Testing & Verification Commands
 
-To maintain full transparency, the following technical boundaries are acknowledged:
+All automated tests run against isolated temporary SQLite databases and mocked/ephemeral environments so `data/dayplan.db` and `data/.jwt_secret` are never modified:
 
-1. **Single-User Architecture:** Designed as a single-user local tool. There are no user accounts, passwords, JWT tokens, or multi-tenant database partitions.
-2. **Heuristic Readiness:** The 0–100 readiness score is an unvalidated heuristic intended for personal planning guidance. It is not a medical device or a clinically validated assessment of cognitive capacity.
-3. **Minimal Machine Learning:** The ML personalization component in `backend/ml/personalization.py` is a 21-line in-memory `LogisticRegression` classifier on 3 features (`[energy, difficulty, duration]`), activated only after $\ge 4$ varied feedback records exist. There is currently no offline cross-validation pipeline, model persistence, or hyperparameter optimization.
-4. **No Automated Health Connect Sync:** Wearable integration (`/wearable-data`) exists only as a simulated REST endpoint accepting manual JSON payloads. No direct Android Health Connect background sync or Apple HealthKit sync is implemented in the repository.
-5. **No In-Place Task Editing:** Tasks cannot currently be edited in-place (updating name, duration, difficulty, importance); tasks must be deleted and re-created.
-6. **Plain Storage:** The SQLite database is unencrypted at rest, and CORS is set to allow all origins for local development convenience (`allow_origins=["*"]`).
+```powershell
+# Backend full suite (tmp_path DBs)
+cd "C:\EDI sem 3\backend"
+.\venv\Scripts\pytest.exe -q
+
+# Backend tests/ subdirectory isolated or reversed order
+.\venv\Scripts\pytest.exe tests -q
+.\venv\Scripts\pytest.exe tests test_api.py -q
+
+# Frontend Node unit & contract tests
+cd "C:\EDI sem 3\frontend"
+npm.cmd run test:unit
+
+# Frontend Vitest + React Testing Library component tests
+npm.cmd run test:components
+
+# Frontend Playwright E2E tests (isolated temp DB & dedicated ports 18001/14173)
+npm.cmd run test:e2e
+
+# Combined unit + component tests, or full unit + component + E2E pipeline
+npm.cmd test
+npm.cmd run test:all
+
+# Frontend lint & production build
+.\node_modules\.bin\oxlint.cmd
+.\node_modules\.bin\vite.cmd build
+```
 
 ---
 
-## Future Research Roadmap
+## EDI / Course Concept Mapping
 
-The original conceptual research specification envisioned an expansive ecosystem ("Chronos"). This roadmap is preserved as a future research reference:
+- **Web Architecture & Security Engineering:** Stateless REST API design (FastAPI, Pydantic v2), multi-tenant relational isolation (`user_id` foreign keys with `ON DELETE CASCADE`), Argon2id hashing, short-lived JWT access tokens + refresh rotation, server-side revocation (`token_version`), and CORS/rate-limit hardening.
+- **Relational Persistence & Schema Evolution:** SQLite WAL configuration, atomic `AUTOINCREMENT` sequences, and backward-compatible additive migrations preserving legacy data (`_migrate_to_tenant_aware_schema`, `init_db`).
+- **Scheduling Algorithms & Constraint Satisfaction:** Earliest-Deadline-First (EDF) cumulative feasibility verification, interval subtraction/merging, recovery-buffer reservation, circadian slot scoring, deterministic automatic reflow around locked manual blocks, and bounded 7-day recurring task expansion.
+- **Applied Machine Learning & Evaluation:** Feature normalization (`StandardScaler`) + binary outcome prediction (`LogisticRegression`), `DummyClassifier` baseline comparison, Leave-One-Out Cross-Validation (LOOCV), Brier score probability calibration, and honest insufficient-sample gating.
+- **Software Quality, Testing & Accessibility:** Multi-tier automated testing (pytest backend, Node unit contracts, Vitest/RTL DOM components, Playwright E2E workflows), responsive `1440×900` / `375×812` verification, WCAG AA theme contrast, and WAI-ARIA modal focus management.
 
-- **Phase 1 — Data-Driven Personal Models:** Implement offline cross-validation, hyperparameter tuning, model persistence (`joblib`), and additional features (circadian patterns, task category affinities).
-- **Phase 2 — Biological Sensor Ingestion:** Develop an Android companion app utilizing Android Health Connect SDK and WorkManager to passively sync sleep stages, resting heart rate, and HRV.
-- **Phase 3 — Context & Cognitive Load Modeling:** Account for caffeine intake half-life, continuous desk time, and cognitive task fatigue.
-- **Phase 4 — Adaptive Schedule Recalculation:** Real-time intra-day schedule adjustments reacting to delayed task completions or midday check-in shifts.
-- **Phase 5 — Secure Multi-User Infrastructure:** PostgreSQL/TimescaleDB backend, role-based access control, encrypted health data storage, and N-of-1 self-experimentation dashboards.
+---
 
-The complete theoretical specification and roadmap can be reviewed in:
-- [Deep Research Specification Report](docs/deep-research-specification/deep-research-report.md)
+## Known Limitations
+
+1. **Heuristic Biological Readiness & Manual Wearable Snapshot:** Readiness scores and wearable energy estimates are unvalidated planning heuristics, not clinical assessments. `/wearable-data` accepts manual entries only; no live smartwatch, Health Connect, or HealthKit synchronization is implemented.
+2. **Bounded Horizon & Deterministic Heuristic Allocation:** Uses score-ordered forward slot placement with an EDF feasibility check rather than an exact global ILP/CP-SAT solver; overloaded in-horizon deadlines are admitted greedily. Fixed manual placements cannot be split across recovery breaks.
+3. **ML Cold-Start Gating:** LOOCV evaluation requires `>= 10` feedback outcomes with `>= 2` samples in both completed and non-completed classes; below that threshold, evaluation stays conservatively gated (`insufficient_data`).
+4. **Previously Reported `IndexSizeError` (Unreproduced):** The historical Feedback page `Range.setEnd` `IndexSizeError` could not be reproduced across M08.1 or M11.4 investigation, text-selection rerender tests, and Playwright E2E runs; no speculative workaround was added. Unstable reversed-list keys and missing `created_at` persistence were fixed cleanly.
+5. **Minor Remaining Technical Debt:**
+   - `.calendar-task-block` and `.unscheduled-card` in `CalendarPage.jsx` keep `role="button"` card wrappers around nested `Move…` / `Move to…` buttons (keyboard events are guarded to prevent bubbling, though splitting them into sibling triggers remains cleaner).
+   - Component-level Vitest suites cover 8 core/page components (`Header`, `Sidebar`, `ModalDialog`, `RecurrenceFields`, `TasksPage`, `CalendarPage`, `ReadinessPage`, `FeedbackPage`, `SettingsPage`), while remaining pages (`TodayPage`, `AvailabilityPage`, `InsightsPage`, `HistoryPage`, `HelpPage`, `App`) rely on Playwright E2E coverage.
+   - `recharts` in `frontend/package.json` and endpoints `/availability/weekly/preview` and `/readiness/history` are not currently wired in the active UI.
+
+---
+
+## Academic Demo Workflow
+
+1. **Start the app** in single-process mode (`vite build` + `.\venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000`) and open `http://127.0.0.1:8000/`.
+2. **Account Isolation:** Register a new account (12+ character password) and verify landing on `Today's Briefing`.
+3. **Time & Availability:** Open **Time & Availability** -> `+ Add Time` -> add an Available Working Window for the next few days and a Weekly Recurring Busy Commitment (e.g., `12:00–13:00`).
+4. **Tasks & Recurrence:** Open **Tasks** -> create a high-importance deadline task with notes and a daily count-limited recurring task (`Repeat task` -> `Daily` -> `3` occurrences).
+5. **Calendar Reflow & Keyboard Access:** Open **Calendar** -> inspect the 7-day aligned grid, drag or use `Move…` to lock a task manually (showing `Manual` badge and automatic reflow of remaining tasks), and toggle Dark/System themes via the Header or **Settings**.
+6. **Readiness & Manual Wearable Snapshot:** In **Settings**, click `Load sample values` under **Manual Wearable Snapshot** and save -> inspect **Readiness**'s **Biological Energy Breakdown** and log a manual energy rating + sleep check-in.
+7. **Feedback & Insights Loop:** Open **Feedback**, log a completed outcome with rating and actual duration (verifying timestamped `Logged Outcomes`), then open **Insights** to inspect updated completion metrics, duration accuracy, and ML sample status.

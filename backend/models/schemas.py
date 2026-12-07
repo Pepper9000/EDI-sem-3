@@ -100,6 +100,7 @@ class DailyCheckIn(BaseModel):
 
 
 class Feedback(BaseModel):
+    id: int | None = None
     task_name: str
     task_id: int | None = None
     energy: int = Field(ge=1, le=5)
@@ -114,6 +115,7 @@ class Feedback(BaseModel):
     difficulty_feedback: Literal["too_easy", "about_right", "too_hard"] | None = None
     timing_feedback: Literal["too_early", "good_time", "too_late"] | None = None
     energy_impact: Literal["energized", "same", "drained"] | None = None
+    created_at: str | None = None
 
 
 class TimeBlock(BaseModel):

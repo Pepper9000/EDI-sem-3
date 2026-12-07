@@ -140,7 +140,10 @@ export function FeedbackPage({
                   const durText = entry.actual_duration ? `${entry.actual_duration} min` : null
 
                   return (
-                    <div key={entry.id || idx} className="feedback-entry-card">
+                    <div
+                      key={entry.id ?? `${entry.task_id ?? entry.task_name ?? 'feedback'}-${entry.created_at ?? feedback.length - 1 - idx}`}
+                      className="feedback-entry-card"
+                    >
                       <div className="entry-head">
                         <strong className="entry-task-name">{entry.task_name || `Task #${entry.task_id}`}</strong>
                         <span className={`status-tag status-${entry.completion_status || (entry.completed ? 'completed' : 'partial')}`}>

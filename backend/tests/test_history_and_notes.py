@@ -12,8 +12,12 @@ from fastapi.testclient import TestClient
 
 from main import app
 from models.schemas import Task
-from services import auth, db
+from services import auth, db, state as state_module
+from services.limiter import limiter
 from services.state import UserState
+
+
+TEST_JWT_SECRET = "test-history-notes-isolated-secret-32-chars"
 
 
 def create_auth_headers(user_id: int, username: str) -> dict[str, str]:
@@ -38,10 +42,21 @@ def create_test_user(test_db: Path, username: str, email: str) -> tuple[int, dic
 @pytest.fixture
 def isolated_client(tmp_path: Path, monkeypatch):
     test_db = tmp_path / "test_dayplan.db"
+    previous_db_path = state_module.active_db_path
+    monkeypatch.delenv("DAYPLAN_ENV", raising=False)
     monkeypatch.setenv("DAYPLAN_DB_PATH", str(test_db))
+    monkeypatch.setenv("DAYPLAN_JWT_SECRET", TEST_JWT_SECRET)
+    auth.reset_jwt_secret_cache()
+    limiter.reset()
     db.init_db(test_db)
+    state_module.set_active_db_path(test_db)
     client = TestClient(app)
-    return client, test_db
+    try:
+        yield client, test_db
+    finally:
+        state_module.set_active_db_path(previous_db_path)
+        auth.reset_jwt_secret_cache()
+        limiter.reset()
 
 
 def test_notes_creation_and_500_char_boundary(isolated_client):
@@ -375,3 +390,83 @@ def test_legacy_database_migration_preserves_task_data(tmp_path: Path):
     assert tasks[1].name == "Legacy Completed Task"
     assert tasks[1].completed is True
     conn.close()
+
+
+def test_feedback_persists_id_and_created_at_and_migrates_legacy_table(isolated_client, tmp_path: Path):
+    client, test_db = isolated_client
+    _, headers = create_test_user(test_db, "fb_meta_user", "fb_meta@example.com")
+
+    post_res = client.post("/feedback", json={
+        "task_name": "Feedback Timestamp Check",
+        "task_id": 1,
+        "energy": 4,
+        "difficulty": 3,
+        "duration": 45,
+        "actual_duration": 40,
+        "importance": 4,
+        "completed": True,
+        "on_time": True,
+        "rating": 5,
+        "completion_status": "completed",
+        "difficulty_feedback": "about_right",
+        "timing_feedback": "good_time",
+        "energy_impact": "energized",
+    }, headers=headers)
+    assert post_res.status_code == 200, post_res.text
+    created = post_res.json()["feedback"]
+    assert isinstance(created["id"], int) and created["id"] >= 1
+    assert isinstance(created["created_at"], str) and len(created["created_at"]) > 0
+
+    get_res = client.get("/feedback", headers=headers)
+    assert get_res.status_code == 200
+    items = get_res.json()
+    assert len(items) == 1
+    assert items[0]["id"] == created["id"]
+    assert items[0]["created_at"] == created["created_at"]
+
+    # Legacy feedback table without created_at column migrates cleanly
+    legacy_fb_db = tmp_path / "legacy_feedback.db"
+    conn = sqlite3.connect(str(legacy_fb_db))
+    with conn:
+        conn.execute("""
+            CREATE TABLE users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT UNIQUE NOT NULL,
+                email TEXT UNIQUE,
+                hashed_password TEXT,
+                is_active INTEGER NOT NULL DEFAULT 1
+            );
+        """)
+        conn.execute("INSERT INTO users (id, username) VALUES (1, 'legacy_owner');")
+        conn.execute("""
+            CREATE TABLE feedback (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id),
+                task_name TEXT NOT NULL,
+                task_id INTEGER,
+                energy INTEGER NOT NULL,
+                difficulty INTEGER NOT NULL,
+                duration INTEGER NOT NULL,
+                actual_duration INTEGER,
+                completed INTEGER NOT NULL,
+                on_time INTEGER,
+                rating INTEGER,
+                completion_status TEXT,
+                difficulty_feedback TEXT,
+                timing_feedback TEXT,
+                energy_impact TEXT,
+                importance INTEGER
+            );
+        """)
+        conn.execute("""
+            INSERT INTO feedback (id, user_id, task_name, task_id, energy, difficulty, duration, completed)
+            VALUES (7, 1, 'Legacy Feedback Row', 12, 3, 3, 30, 1);
+        """)
+    conn.close()
+
+    db.init_db(legacy_fb_db)
+    loaded = db.load_all(legacy_fb_db, user_id=1)["feedback"]
+    assert len(loaded) == 1
+    assert loaded[0].id == 7
+    assert loaded[0].task_name == "Legacy Feedback Row"
+    assert loaded[0].created_at is None

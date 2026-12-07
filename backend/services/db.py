@@ -244,16 +244,19 @@ def _migrate_to_tenant_aware_schema(conn: sqlite3.Connection) -> None:
                         difficulty_feedback TEXT,
                         timing_feedback TEXT,
                         energy_impact TEXT,
-                        importance INTEGER
+                        importance INTEGER,
+                        created_at TEXT DEFAULT NULL
                     );
                 """)
                 has_act = "actual_duration" in fb_cols
                 has_imp = "importance" in fb_cols
+                has_created = "created_at" in fb_cols
                 act_expr = "actual_duration" if has_act else "NULL"
                 imp_expr = "importance" if has_imp else "NULL"
+                created_expr = "created_at" if has_created else "NULL"
                 conn.execute(f"""
-                    INSERT INTO feedback_new (id, user_id, task_name, task_id, energy, difficulty, duration, actual_duration, completed, on_time, rating, completion_status, difficulty_feedback, timing_feedback, energy_impact, importance)
-                    SELECT id, 1, task_name, task_id, energy, difficulty, duration, {act_expr}, completed, on_time, rating, completion_status, difficulty_feedback, timing_feedback, energy_impact, {imp_expr}
+                    INSERT INTO feedback_new (id, user_id, task_name, task_id, energy, difficulty, duration, actual_duration, completed, on_time, rating, completion_status, difficulty_feedback, timing_feedback, energy_impact, importance, created_at)
+                    SELECT id, 1, task_name, task_id, energy, difficulty, duration, {act_expr}, completed, on_time, rating, completion_status, difficulty_feedback, timing_feedback, energy_impact, {imp_expr}, {created_expr}
                     FROM feedback;
                 """)
                 conn.execute("DROP TABLE feedback;")
@@ -502,9 +505,15 @@ def init_db(db_path: Path | str | None = None) -> None:
                     difficulty_feedback TEXT,
                     timing_feedback TEXT,
                     energy_impact TEXT,
-                    importance INTEGER
+                    importance INTEGER,
+                    created_at TEXT DEFAULT NULL
                 );
             """)
+
+            cursor = conn.execute("PRAGMA table_info(feedback)")
+            feedback_cols = {row["name"] for row in cursor.fetchall()}
+            if "created_at" not in feedback_cols:
+                conn.execute("ALTER TABLE feedback ADD COLUMN created_at TEXT DEFAULT NULL;")
 
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS readiness_checkins (
@@ -971,9 +980,9 @@ def load_all(db_path: Path | str | None = None, user_id: int = LEGACY_OWNER_ID) 
         # Load feedback for user
         cursor = conn.execute(
             """
-            SELECT task_name, task_id, energy, difficulty, duration,
+            SELECT id, task_name, task_id, energy, difficulty, duration,
                    actual_duration, completed, on_time, rating, completion_status,
-                   difficulty_feedback, timing_feedback, energy_impact, importance
+                   difficulty_feedback, timing_feedback, energy_impact, importance, created_at
             FROM feedback WHERE user_id = ? ORDER BY id
             """,
             (user_id,),
@@ -982,6 +991,7 @@ def load_all(db_path: Path | str | None = None, user_id: int = LEGACY_OWNER_ID) 
         for row in cursor.fetchall():
             feedback.append(
                 Feedback(
+                    id=row["id"],
                     task_name=row["task_name"],
                     task_id=row["task_id"],
                     energy=row["energy"],
@@ -996,6 +1006,7 @@ def load_all(db_path: Path | str | None = None, user_id: int = LEGACY_OWNER_ID) 
                     timing_feedback=row["timing_feedback"],
                     energy_impact=row["energy_impact"],
                     importance=row["importance"],
+                    created_at=row["created_at"],
                 )
             )
 
@@ -1958,17 +1969,18 @@ def get_all_settings(user_id: int = LEGACY_OWNER_ID, db_path: Path | str | None 
         conn.close()
 
 
-def add_feedback(fb: Feedback, user_id: int = LEGACY_OWNER_ID, db_path: Path | str | None = None) -> None:
+def add_feedback(fb: Feedback, user_id: int = LEGACY_OWNER_ID, db_path: Path | str | None = None) -> Feedback:
+    created_at = fb.created_at or datetime.now(timezone.utc).isoformat()
     conn = get_connection(db_path)
     try:
         with conn:
-            conn.execute(
+            cursor = conn.execute(
                 """
                 INSERT INTO feedback (
                     user_id, task_name, task_id, energy, difficulty, duration,
                     actual_duration, completed, on_time, rating, completion_status,
-                    difficulty_feedback, timing_feedback, energy_impact, importance
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    difficulty_feedback, timing_feedback, energy_impact, importance, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     user_id,
@@ -1986,8 +1998,11 @@ def add_feedback(fb: Feedback, user_id: int = LEGACY_OWNER_ID, db_path: Path | s
                     fb.timing_feedback,
                     fb.energy_impact,
                     fb.importance,
+                    created_at,
                 ),
             )
+            fb_id = int(cursor.lastrowid) if cursor.lastrowid is not None else fb.id
+            return fb.model_copy(update={"id": fb_id, "created_at": created_at})
     finally:
         conn.close()
 
