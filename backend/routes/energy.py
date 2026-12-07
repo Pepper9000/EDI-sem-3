@@ -65,6 +65,20 @@ def get_wearable_data(user_state: UserState = Depends(get_user_state)):
     return user_state.wearable_data
 
 
+@router.delete("/wearable-data")
+def clear_wearable_data(user_state: UserState = Depends(get_user_state)):
+    try:
+        db.delete_setting("wearable_data", user_id=user_state.user_id, db_path=user_state.db_path)
+    except Exception as exc:
+        logger.error("Database error clearing wearable data: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail="Database error: An internal database error occurred.",
+        ) from exc
+    user_state.wearable_data = None
+    return {"message": "Wearable snapshot cleared"}
+
+
 @router.get("/biological-state")
 def biological_state(user_state: UserState = Depends(get_user_state)):
     return {
@@ -73,4 +87,5 @@ def biological_state(user_state: UserState = Depends(get_user_state)):
         "circadian_energy": user_state.circadian_energy(),
         "wearable_energy": user_state.wearable_energy(),
         "effective_energy": user_state.get_effective_energy(),
+        "has_wearable_snapshot": user_state.wearable_data is not None,
     }

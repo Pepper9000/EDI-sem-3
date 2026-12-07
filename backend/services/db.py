@@ -1939,6 +1939,16 @@ def get_setting(key: str, user_id: int = LEGACY_OWNER_ID, db_path: Path | str | 
         conn.close()
 
 
+def delete_setting(key: str, user_id: int = LEGACY_OWNER_ID, db_path: Path | str | None = None) -> bool:
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            cursor = conn.execute("DELETE FROM settings WHERE user_id = ? AND key = ?", (user_id, key))
+            return cursor.rowcount > 0
+    finally:
+        conn.close()
+
+
 def get_all_settings(user_id: int = LEGACY_OWNER_ID, db_path: Path | str | None = None) -> dict[str, str]:
     conn = get_connection(db_path)
     try:

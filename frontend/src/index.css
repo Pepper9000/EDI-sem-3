@@ -750,14 +750,18 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   display: flex;
   flex-direction: column;
   gap: 5px;
+  min-width: 0;
   font-size: 12px;
   font-weight: 600;
   color: var(--secondary);
 }
 
-.field-label input,
+.field-label input:not([type="checkbox"]):not([type="radio"]),
 .field-label select,
 .field-label textarea {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
   padding: 9px 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -875,11 +879,15 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
+  width: 100%;
   padding-top: 4px;
 }
 
 .slider-row input[type="range"] {
   flex: 1;
+  min-width: 0;
+  width: 100%;
   accent-color: var(--primary);
 }
 
@@ -1977,6 +1985,18 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   gap: 20px;
 }
 
+.tasks-form-col,
+.tasks-list-col,
+.readiness-inputs-col,
+.readiness-visuals-col,
+.today-main-col,
+.today-side-col,
+.feedback-form-col,
+.feedback-history-col,
+.insights-col {
+  min-width: 0;
+}
+
 .tasks-card-list {
   display: flex;
   flex-direction: column;
@@ -2019,6 +2039,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   font-size: 13.5px;
   font-weight: 650;
   color: var(--text);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .task-name-text.strike {
@@ -2039,7 +2061,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 
 .task-summary-stats {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
   margin-top: 10px;
 }
@@ -2114,7 +2136,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .unified-add-time-panel {
   margin-bottom: 24px;
   border: 2px solid var(--teal);
-  background: #FFFFFF;
+  background: var(--card);
   box-shadow: var(--shadow-md);
 }
 
@@ -2334,7 +2356,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 
 .energy-scale-container {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 8px;
   margin: 14px 0 8px;
 }
@@ -2429,11 +2451,29 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 
 .breakdown-components-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
 
+.biological-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.biological-effective-item {
+  border-color: rgba(37, 158, 145, 0.35);
+  background: var(--teal-tint);
+}
+
+.biological-breakdown-actions {
+  margin-top: 14px;
+  display: flex;
+  justify-content: flex-end;
+}
+
 .breakdown-item {
+  min-width: 0;
   background: var(--elevated);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
@@ -2463,7 +2503,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 /* Circadian Bars Chart */
 .circadian-chart-bars {
   display: grid;
-  grid-template-columns: repeat(24, 1fr);
+  grid-template-columns: repeat(24, minmax(0, 1fr));
   gap: 2px;
   height: 140px;
   align-items: end;
@@ -2473,6 +2513,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 }
 
 .circadian-bar-col {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -2774,6 +2815,12 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   color: var(--danger);
 }
 
+.status-neutral {
+  background: var(--elevated);
+  border: 1px solid var(--border);
+  color: var(--secondary);
+}
+
 .entry-chips {
   display: flex;
   flex-wrap: wrap;
@@ -3015,7 +3062,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 
 @media (max-width: 1080px) {
   .kpi-grid {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .today-content-columns,
   .tasks-layout-columns,
@@ -3023,10 +3070,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   .readiness-grid-columns,
   .insights-two-cols,
   .feedback-layout-columns {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .calendar-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -3076,6 +3123,39 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   }
 }
 @media (max-width: 600px) {
+  .two-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .task-row-card {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+  .task-actions-col {
+    width: 100%;
+    justify-content: flex-end;
+    padding-top: 4px;
+  }
+  .energy-scale-container {
+    gap: 4px;
+  }
+  .energy-level-btn {
+    min-width: 0;
+    padding: 10px 2px;
+  }
+  .energy-level-btn .level-label {
+    font-size: 9px;
+    overflow-wrap: anywhere;
+    text-align: center;
+  }
+  .readiness-score-hero {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+  }
+  .breakdown-components-grid,
+  .biological-metrics-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .calendar-toolbar {
     flex-direction: column;
     align-items: stretch;
@@ -3207,6 +3287,37 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 
 [data-theme="dark"] .task-row-card.completed-task-row {
   background: rgba(255, 255, 255, 0.02);
+}
+
+[data-theme="dark"] .trust-banner {
+  color: #D2F2EE;
+  border-color: rgba(45, 194, 178, 0.35);
+}
+
+[data-theme="dark"] .meta-chip {
+  background: var(--elevated);
+  border-color: var(--border);
+  color: var(--secondary);
+}
+
+[data-theme="dark"] .meta-chip.scheduled-time-chip {
+  background: var(--teal-tint);
+  border-color: rgba(45, 194, 178, 0.35);
+  color: var(--teal);
+}
+
+[data-theme="dark"] .meta-chip.deadline-chip {
+  background: var(--amber-light);
+  border-color: rgba(232, 149, 60, 0.35);
+  color: var(--amber);
+}
+
+[data-theme="dark"] .insights-caution-box {
+  background: var(--elevated);
+}
+
+[data-theme="dark"] .calendar-day-track.track-today {
+  background: rgba(240, 106, 66, 0.07);
 }
 
 [data-theme="dark"] .recharts-cartesian-grid line {
@@ -3703,6 +3814,14 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   display: flex;
   flex-direction: column;
   gap: 3px;
+}
+
+.wearable-fields-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.wearable-actions {
+  flex-wrap: wrap;
 }
 
 @media (max-width: 600px) {

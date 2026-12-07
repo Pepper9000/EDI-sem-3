@@ -21,6 +21,12 @@ import { HelpPage } from './components/pages/HelpPage'
 import { HistoryPage } from './components/pages/HistoryPage'
 import { SettingsPage } from './components/pages/SettingsPage'
 import { RecurrenceFields } from './components/RecurrenceFields'
+import {
+  EMPTY_WEARABLE_DRAFT,
+  normalizeWearableResponse,
+  validateWearableDraft,
+  wearableSnapshotToDraft,
+} from './utils/wearable.js'
 
 
 const defaultSettings = {
@@ -165,6 +171,8 @@ function App() {
   const [scheduleData, setScheduleData] = useState(null)
   const [selectedDate] = useState(pageDate)
   const [biologicalState, setBiologicalState] = useState(null)
+  const [wearableData, setWearableData] = useState(null)
+  const [wearableDraft, setWearableDraft] = useState(EMPTY_WEARABLE_DRAFT)
   const [settings, setSettings] = useState(defaultSettings)
   const [settingsDraft, setSettingsDraft] = useState(defaultSettings)
   const [taskForm, setTaskForm] = useState(defaultTaskForm)
@@ -217,9 +225,9 @@ function App() {
   const refreshDashboard = async () => {
     setHistoryLoading(true)
     try {
-      const [taskData, schedule, windows, blocks, energy, bio, feedbackData, settingData, insightsData, readinessRes, historyRes, mlStatusRes, mlEvalRes] = await Promise.all([
+      const [taskData, schedule, windows, blocks, energy, bio, wearableRes, feedbackData, settingData, insightsData, readinessRes, historyRes, mlStatusRes, mlEvalRes] = await Promise.all([
       api.getTasks(), api.getSchedule(), api.getAvailability(), api.getTimeBlocks().catch(() => []), api.getEnergy(),
-      api.getBiologicalState(), api.getFeedback(), api.getSettings(),
+      api.getBiologicalState(), api.getWearableData().catch(() => null), api.getFeedback(), api.getSettings(),
       api.getProductivityInsights().catch(() => null),
       api.getReadiness().catch(() => null),
       api.getTaskHistory().catch(() => ({ history: [] })),
@@ -232,6 +240,9 @@ function App() {
     setAvailability(windows)
     setTimeBlocks(blocks || [])
     setBiologicalState({ ...bio, current_energy: energy.energy, manual_energy: energy.energy })
+    const normalizedWearable = normalizeWearableResponse(wearableRes)
+    setWearableData(normalizedWearable)
+    setWearableDraft(wearableSnapshotToDraft(normalizedWearable))
     setFeedback(feedbackData)
     const nextSettings = {
       end_of_day: settingData.end_of_day || defaultSettings.end_of_day,
@@ -288,6 +299,8 @@ function App() {
     setFeedback([])
     setScheduleData(null)
     setBiologicalState(null)
+    setWearableData(null)
+    setWearableDraft(EMPTY_WEARABLE_DRAFT)
     setInsights(null)
     setMlStatusState(null)
     setMlEvaluationState(null)
@@ -900,6 +913,28 @@ function App() {
     })
   }
 
+  const handleWearableSubmit = async (event) => {
+    event.preventDefault()
+    const validation = validateWearableDraft(wearableDraft)
+    if (!validation.valid) {
+      setError(validation.error)
+      return
+    }
+    await runAction('wearable', async () => {
+      await api.saveWearableData(validation.payload)
+      await refreshDashboard()
+      setStatusMessage('Manual wearable snapshot saved.')
+    })
+  }
+
+  const handleWearableClear = async () => {
+    await runAction('wearable-clear', async () => {
+      await api.clearWearableData()
+      await refreshDashboard()
+      setStatusMessage('Manual wearable snapshot cleared.')
+    })
+  }
+
   const selectedFeedbackTask = tasks.find((task) => String(task.id) === feedbackForm.taskId)
   const handleFeedbackSubmit = async (event) => {
     event.preventDefault()
@@ -1422,12 +1457,14 @@ function App() {
             <ReadinessPage
               currentHour={pageLoadedHour}
               biologicalState={biologicalState}
+              wearableData={wearableData}
               readinessData={readinessData}
               readinessForm={readinessForm}
               setReadinessForm={setReadinessForm}
               handleEnergySet={handleEnergySet}
               handleReadinessSubmit={handleReadinessSubmit}
               energyForHour={energyForHour}
+              onNavigate={setActivePage}
               busy={busy}
               error={error}
               statusMessage={statusMessage}
@@ -1465,9 +1502,16 @@ function App() {
               settingsDraft={settingsDraft}
               setSettingsDraft={setSettingsDraft}
               handleSettingsSubmit={handleSettingsSubmit}
+              wearableData={wearableData}
+              wearableDraft={wearableDraft}
+              setWearableDraft={setWearableDraft}
+              handleWearableSubmit={handleWearableSubmit}
+              handleWearableClear={handleWearableClear}
+              biologicalState={biologicalState}
               currentUser={currentUser}
               onLogout={handleLogout}
               busy={busy}
+              error={error}
             />
           )}
         </main>

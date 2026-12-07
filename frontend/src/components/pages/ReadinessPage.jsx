@@ -1,20 +1,27 @@
 import React from 'react'
+import { getWearableStatusLabel } from '../../utils/wearable'
 
 export function ReadinessPage({
   currentHour = 10,
   biologicalState = {},
+  wearableData = null,
   readinessData,
   readinessForm,
   setReadinessForm,
   handleEnergySet,
   handleReadinessSubmit,
   energyForHour,
+  onNavigate,
   busy,
   error,
   _statusMessage,
 }) {
   // currentHour received via prop
   const currentEnergy = biologicalState?.current_energy ?? biologicalState?.manual_energy ?? 3
+  const circadianEnergy = biologicalState?.circadian_energy ?? energyForHour(currentHour)
+  const wearableEnergy = biologicalState?.wearable_energy ?? currentEnergy
+  const effectiveEnergy = biologicalState?.effective_energy ?? currentEnergy
+  const wearableStatusLabel = getWearableStatusLabel(wearableData)
   const readiness = readinessData?.readiness || null
   const readinessScore = readiness?.score ?? null
   const readinessLevel = readiness?.level
@@ -48,7 +55,7 @@ export function ReadinessPage({
       <div className="trust-banner">
         <span className="trust-icon">ℹ</span>
         <div className="trust-text">
-          <strong>Self-Reported Biological Metrics:</strong> All readiness scores and circadian recommendations are calculated directly from your manual energy ratings and sleep entries. DayPlan does not fabricate data or claim automated smartwatch integration.
+          <strong>Self-Reported &amp; Manual Snapshot Metrics:</strong> Readiness scores and circadian recommendations come from your manual energy ratings, sleep entries, and optional Manual Wearable Snapshots. Wearable energy is a heuristic estimate, not a clinically validated measurement, and DayPlan does not connect to smartwatches or external health platforms.
         </div>
       </div>
 
@@ -259,6 +266,62 @@ export function ReadinessPage({
               <span className="legend-chip afternoon-chip">● Secondary Peak (14:00 - 17:00)</span>
               <span className="legend-chip evening-chip">● Wind Down (20:00+)</span>
             </div>
+          </section>
+
+          {/* Biological Energy Breakdown */}
+          <section className="panel biological-breakdown-panel" aria-labelledby="biological-breakdown-title">
+            <div className="panel-heading">
+              <div>
+                <span className="eyebrow">BIOLOGICAL COMPOSITE</span>
+                <h2 id="biological-breakdown-title">Biological Energy Breakdown</h2>
+              </div>
+              <span className={`status-tag ${wearableData ? 'status-completed' : 'status-neutral'}`}>
+                {wearableStatusLabel}
+              </span>
+            </div>
+            <p className="panel-desc">
+              Effective energy combines your manual rating, current circadian hour, and optional Manual Wearable Snapshot. Wearable energy is a heuristic estimate, not a clinically validated measurement.
+            </p>
+
+            <div className="biological-metrics-grid">
+              <div className="breakdown-item">
+                <span className="breakdown-label">Manual Energy</span>
+                <strong>{currentEnergy}/5</strong>
+                <span className="breakdown-sub">Self-reported level</span>
+              </div>
+              <div className="breakdown-item">
+                <span className="breakdown-label">Circadian Energy</span>
+                <strong>{circadianEnergy}/5</strong>
+                <span className="breakdown-sub">Hour {currentHour}:00 profile</span>
+              </div>
+              <div className="breakdown-item">
+                <span className="breakdown-label">Wearable (Heuristic)</span>
+                <strong>{wearableEnergy}/5</strong>
+                <span className="breakdown-sub">
+                  {wearableData
+                    ? `${wearableData.sleep_hours}h sleep · ${wearableData.resting_heart_rate} bpm · HRV ${wearableData.hrv}`
+                    : 'Fallback to manual energy'}
+                </span>
+              </div>
+              <div className="breakdown-item biological-effective-item">
+                <span className="breakdown-label">Effective Energy</span>
+                <strong>{effectiveEnergy}/5</strong>
+                <span className="breakdown-sub">Tri-factor scheduler input</span>
+              </div>
+            </div>
+
+            {onNavigate && (
+              <div className="biological-breakdown-actions">
+                <button
+                  type="button"
+                  className="button button-quiet button-sm"
+                  onClick={() => onNavigate('settings')}
+                  disabled={Boolean(busy)}
+                >
+                  {wearableData ? 'Edit Manual Wearable Snapshot' : 'Add Manual Wearable Snapshot'}
+                </button>
+              </div>
+            )}
           </section>
         </div>
       </div>

@@ -9,11 +9,12 @@
       (function() {
         try {
           var theme = localStorage.getItem('dayplan_theme');
-          if (theme === 'dark') {
-            document.documentElement.setAttribute('data-theme', 'dark');
-          } else {
-            document.documentElement.setAttribute('data-theme', 'light');
-          }
+          var resolved = theme === 'dark'
+            ? 'dark'
+            : theme === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+              ? 'dark'
+              : 'light';
+          document.documentElement.setAttribute('data-theme', resolved);
         } catch (e) {}
       })();
     </script>

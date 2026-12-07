@@ -1,6 +1,6 @@
 # PROJECT_STATUS.md — DayPlan (Chronos)
 
-**Overall Status:** M00–M10.1 implementation is complete, including recurring task series, dedicated Settings, and persistent per-user recovery preferences. M10.1 browser verification confirmed theme-aware headers across all application tabs, theme preference changes, and settings persistence. The Tasks and Readiness pages still have pre-existing horizontal overflow at 375px; the header and Settings page fit the viewport. The full backend and frontend suites pass.
+**Overall Status:** M00–M10.2 implementation is complete, including recurring task series, dedicated Settings, persistent per-user recovery preferences, Manual Wearable Snapshot integration, 375px mobile overflow fixes on Tasks and Readiness, and dark-theme contrast/pre-paint fixes. M10.2 browser verification confirmed the Manual Wearable Snapshot lifecycle (`POST`/`GET`/`DELETE`), persistence, biological-state updates, dark-theme contrast, and zero horizontal overflow on Tasks, Readiness, and Settings at 375×812. The full backend and frontend suites pass.
 
 ---
 
@@ -60,6 +60,13 @@
   - Scheduler capacity, deadline feasibility, recovery reservations, manual placements, and automatic reflow now use the requesting user’s recovery preferences. Updating settings persists the values and refreshes the schedule.
   - Theme choice persists in `localStorage`; System follows `prefers-color-scheme`. Existing cutoff-only API requests and the legacy string form of the frontend settings update remain supported.
   - Added backend regressions for defaults, persistence, isolation, validation, custom recovery feasibility, and manual placement/reflow; added frontend API and theme utility tests.
+- **M10.2 (Manual Wearable Snapshot Integration + UI Stabilization):**
+  - Added `DELETE /wearable-data` (`backend/routes/energy.py`) and `db.delete_setting` (`backend/services/db.py`), plus additive `has_wearable_snapshot` on `GET /biological-state`, completing the per-user `POST`/`GET`/`DELETE` persistence and validation lifecycle.
+  - Replaced the Settings Integrations placeholder (`SettingsPage.jsx`) with a **Manual Wearable Snapshot** form (`No snapshot` / `Snapshot saved` labels, 5 validated metrics, sample-value loader, save/update, and clear actions) explicitly stating that wearable energy is a heuristic estimate, not a clinically validated measurement, and that no hardware or Health Connect sync is connected.
+  - Added a **Biological Energy Breakdown** panel to `ReadinessPage.jsx` showing manual, circadian, heuristic wearable, and effective energy, updating the trust banner copy and linking directly to Settings. Saving or clearing a snapshot refreshes biological state and `/schedule` immediately, and logout clears wearable state from memory.
+  - Fixed 375px mobile horizontal overflow on Tasks and Readiness (`index.css`: `minmax(0, 1fr)` responsive grid tracks, `min-width: 0` on columns/inputs/sliders, stacked `.two-fields`, wrapping task rows, and mobile-safe energy/breakdown/circadian grids).
+  - Fixed dark-theme contrast on `.trust-banner`, `.meta-chip`, `.unified-add-time-panel`, `.insights-caution-box`, and `.calendar-day-track.track-today`, plus `system` theme pre-paint resolution in `frontend/index.html`.
+  - Added `backend/tests/test_wearable_integration.py`, `frontend/src/utils/wearable.js`, `frontend/src/utils/wearable.test.js`, and wearable API/wiring tests in `frontend/src/services/api.test.js`.
 
 ---
 
@@ -145,6 +152,13 @@ cd "C:\EDI sem 3\frontend"
 - **M10.1 Browser Verification:** On an isolated local database, checked the header’s computed background, title/icon colors, borders, and hover styling in both themes across all 10 tabs at desktop (1440px) and mobile (375px). Light mode retained its prior `0.92` translucent color; the header itself fit the mobile viewport. System preference reacted to simulated light/dark changes. The theme and changed scheduling settings (20:30 cutoff, 80-minute work interval, 12-minute recovery) persisted after refresh.
 - **M10.1 Mobile Limitation:** At 375px, the Tasks content extends to 501px and Readiness content to 442px. Their page bodies overflow horizontally; the header and Settings page do not. This is outside the header/settings changes and was not redesigned in M10.1.
 - **M10.1 Diff Check:** `git diff --check` passed.
+- **M10.2 Focused Backend Tests:** `tests/test_wearable_integration.py`: **10 passed**.
+- **M10.2 Full Backend Suite:** **231 passed, 0 failed** (3 existing `slowapi` deprecation warnings).
+- **M10.2 Frontend Tests:** **105 passed, 0 failed**.
+- **M10.2 Frontend Lint:** **0 warnings, 0 errors** (29 files, 104 rules).
+- **M10.2 Production Build:** Passed (37 modules).
+- **M10.2 Browser Verification:** On an isolated temporary database (`http://127.0.0.1:8000/`), registered a user, saved sample wearable metrics in Settings (`No snapshot` → `Snapshot saved`), confirmed persistence across reload, verified Readiness Biological Energy Breakdown (`Manual`, `Circadian`, `Wearable (Heuristic)`, `Effective`), verified light/dark contrast across pages and `system` theme reload (`data-theme="dark"`), cleared the snapshot (`Snapshot saved` → `No snapshot` with fallback to manual energy), and confirmed zero horizontal overflow (`html` `width: 360px` with 15px scrollbar at `375×812`, `0` overflowing elements) on Tasks (with recurrence expanded), Settings, and Readiness.
+- **M10.2 Diff Check:** `git diff --check` passed.
 
 ---
 
@@ -152,7 +166,6 @@ cd "C:\EDI sem 3\frontend"
 
 ### Confirmed UI / Runtime Defect
 1. **Feedback Page `IndexSizeError` (Unreproduced):** The reported `Range.setEnd` exception did not recur during one focused browser session covering Feedback navigation, task/answer selection, submission, and history rendering. The cause remains unconfirmed; no speculative source change was made.
-2. **Mobile Content Overflow:** Browser checks found horizontal overflow in the existing Tasks and Readiness page bodies at 375px. Their header stays within the viewport. No unrelated page redesign was included in M10.1.
 
 ### Known Scheduler Limitations (Design Scope, Not Defects)
 1. **Fixed Manual Placements:** Manual tasks remain locked and are never split or moved. An existing manual placement longer than 90 minutes cannot be interrupted by an inserted recovery break; automatic capacity is reserved around manual intervals where possible.
@@ -163,13 +176,13 @@ cd "C:\EDI sem 3\frontend"
 
 ### Remaining Product & Test Gaps
 - Zero automated React DOM/Playwright/E2E component tests.
-- Unused endpoints in UI: `/wearable-data`, `/availability/weekly/preview`, `/readiness/history`.
-- `README.md` is outdated relative to M01–M07.
+- Unused endpoints in UI: `/availability/weekly/preview`, `/readiness/history`.
+- `README.md` is outdated relative to M01–M10.2.
 
 ---
 
 ## Prioritized Roadmap & Recommended Next Milestone
-1. **M10.2 (Not Started):** Consider automated React component/E2E tests, review the Tasks and Readiness mobile overflow, and refresh `README.md`. M10.1 does not add wearable integrations.
+1. **M10.3 (Not Started):** Automated React component/E2E tests (Playwright or Vitest+RTL), review unused `/availability/weekly/preview` and `/readiness/history` endpoints, and refresh `README.md`.
 
 ### M08 Acceptance Criteria
 - M08.1 browser verification covers deadline warnings, Insights ML states, Calendar alignment, logout, and 375px layout; the reported Feedback exception remains unreproduced.

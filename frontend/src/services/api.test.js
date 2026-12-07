@@ -2668,3 +2668,67 @@ test('login and register preserve both access and refresh tokens across session 
     clearToken()
   }
 })
+
+test('wearable snapshot API methods call GET, POST, and DELETE /wearable-data', async () => {
+  const originalFetch = globalThis.fetch
+  const calls = []
+  const snapshot = {
+    sleep_hours: 7.5,
+    resting_heart_rate: 58,
+    hrv: 62,
+    steps: 8500,
+    active_minutes: 45,
+  }
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push({ url, method: options.method || 'GET', body: options.body || null })
+    if (options.method === 'DELETE') {
+      return jsonResponse({ message: 'Wearable snapshot cleared' })
+    }
+    if (options.method === 'POST') {
+      return jsonResponse({ message: 'Wearable data received successfully', data: snapshot })
+    }
+    return jsonResponse(snapshot)
+  }
+
+  try {
+    const fetched = await api.getWearableData()
+    assert.deepEqual(fetched, snapshot)
+
+    const saved = await api.saveWearableData(snapshot)
+    assert.deepEqual(saved.data, snapshot)
+
+    const cleared = await api.clearWearableData()
+    assert.equal(cleared.message, 'Wearable snapshot cleared')
+
+    assert.equal(calls.length, 3)
+    assert.ok(calls[0].url.endsWith('/wearable-data'))
+    assert.equal(calls[0].method, 'GET')
+    assert.ok(calls[1].url.endsWith('/wearable-data'))
+    assert.equal(calls[1].method, 'POST')
+    assert.deepEqual(JSON.parse(calls[1].body), snapshot)
+    assert.ok(calls[2].url.endsWith('/wearable-data'))
+    assert.equal(calls[2].method, 'DELETE')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('SettingsPage, ReadinessPage, and App wire Manual Wearable Snapshot honestly and reset on logout', () => {
+  const appSource = fs.readFileSync(new URL('../App.jsx', import.meta.url), 'utf8')
+  const settingsSource = fs.readFileSync(new URL('../components/pages/SettingsPage.jsx', import.meta.url), 'utf8')
+  const readinessSource = fs.readFileSync(new URL('../components/pages/ReadinessPage.jsx', import.meta.url), 'utf8')
+  const wearableSource = fs.readFileSync(new URL('../utils/wearable.js', import.meta.url), 'utf8')
+
+  assert.match(appSource, /api\.getWearableData\(\)/)
+  assert.match(appSource, /api\.saveWearableData\(/)
+  assert.match(appSource, /api\.clearWearableData\(\)/)
+  assert.match(appSource, /setWearableData\(null\)/)
+  assert.match(appSource, /setWearableDraft\(EMPTY_WEARABLE_DRAFT\)/)
+
+  assert.match(settingsSource, /Manual Wearable Snapshot/)
+  assert.match(settingsSource, /heuristic estimate, not a clinically validated measurement/)
+  assert.match(readinessSource, /Biological Energy Breakdown/)
+  assert.match(readinessSource, /heuristic estimate, not a clinically validated measurement/)
+  assert.match(wearableSource, /'Snapshot saved'/)
+  assert.match(wearableSource, /'No snapshot'/)
+})
