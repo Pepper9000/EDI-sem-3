@@ -122,7 +122,7 @@ export function HistoryPage({
             When you complete scheduled items in the active queue or calendar, their verified completion timestamps and notes will appear here.
           </p>
           {onNavigate && (
-            <div style={{ marginTop: '16px', display: 'flex', gap: '10px' }}>
+            <div className="history-empty-actions">
               <button
                 type="button"
                 className="button button-primary button-sm"

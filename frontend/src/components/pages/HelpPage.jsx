@@ -173,7 +173,7 @@ export function HelpPage() {
                   <span className="help-icon" aria-hidden="true">{sec.icon}</span>
                   <h2>{sec.title}</h2>
                 </div>
-                <span className="help-chevron">{isOpen ? '▲' : '▼'}</span>
+                <span className="help-chevron" aria-hidden="true">{isOpen ? '▲' : '▼'}</span>
               </button>
 
               {isOpen && (

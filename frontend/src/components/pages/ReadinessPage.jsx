@@ -79,6 +79,7 @@ export function ReadinessPage({
                     key={level}
                     type="button"
                     className={`energy-level-btn ${isSelected ? 'selected' : ''}`}
+                    aria-pressed={isSelected}
                     onClick={() => handleEnergySet(level)}
                     disabled={Boolean(busy)}
                     title={`Set energy to ${level} - ${labels[level - 1]}`}

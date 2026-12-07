@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react'
 import { ZapIcon, BanIcon, CoffeeIcon, CheckIcon, AlertIcon, PinIcon, TrashIcon, CloseIcon, RepeatIcon } from '../Icons'
+import { ModalDialog } from '../ModalDialog'
 import { getTaskDeadlineDisplay } from '../../utils/deadlineWarnings'
 import {
   GRID_START_HOUR,
@@ -502,8 +503,11 @@ export function CalendarPage({
                           onClick={() => openTaskDetails(task, day.date)}
                           role="button"
                           tabIndex={0}
+                          aria-label={`${task.task}, ${task.start_time} to ${task.end_time}, open details`}
                           onKeyDown={(e) => {
+                            if (e.target !== e.currentTarget) return
                             if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault()
                               openTaskDetails(task, day.date)
                             }
                           }}
@@ -563,7 +567,7 @@ export function CalendarPage({
         <aside className="calendar-sidebar">
           {/* Selected Task Details & Explicit Reschedule Form */}
           {selectedTaskDetails ? (
-            <div className="panel task-details-panel">
+            <div className="panel task-details-panel" role="region" aria-label="Task details">
               <div className="panel-heading">
                 <div>
                   <p className="eyebrow">TASK DETAILS</p>
@@ -769,8 +773,11 @@ export function CalendarPage({
                       onClick={() => openTaskDetails(item, null)}
                       role="button"
                       tabIndex={0}
+                      aria-label={`${item.task}, unscheduled, open details`}
                       onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return
                         if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
                           openTaskDetails(item, null)
                         }
                       }}
@@ -818,9 +825,14 @@ export function CalendarPage({
       </div>
 
       {/* Accessible Non-Drag "Move Task" Modal Dialog */}
-      {movingTask && (
-        <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="move-task-title">
-          <div className="modal-card">
+      <ModalDialog
+        isOpen={Boolean(movingTask)}
+        onClose={handleCloseMoveModal}
+        labelledBy="move-task-title"
+        canClose={!busy}
+      >
+        {movingTask && (
+          <>
             <div className="panel-heading">
               <div>
                 <p className="eyebrow">NON-DRAG RESCHEDULE</p>
@@ -903,9 +915,9 @@ export function CalendarPage({
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </ModalDialog>
     </div>
   )
 }

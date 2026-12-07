@@ -21,6 +21,7 @@ import { HelpPage } from './components/pages/HelpPage'
 import { HistoryPage } from './components/pages/HistoryPage'
 import { SettingsPage } from './components/pages/SettingsPage'
 import { RecurrenceFields } from './components/RecurrenceFields'
+import { ModalDialog } from './components/ModalDialog'
 import {
   EMPTY_WEARABLE_DRAFT,
   normalizeWearableResponse,
@@ -1335,6 +1336,7 @@ function App() {
           activeDate={activeDate}
           activeIsToday={activeIsToday}
           onOpenMobileNav={() => setMobileSidebarOpen(true)}
+          mobileSidebarOpen={mobileSidebarOpen}
           statusMessage={statusMessage}
           error={error}
           theme={theme}
@@ -1522,9 +1524,12 @@ function App() {
         </footer>
       </div>
       {/* Modal Dialog for Mark Busy Time */}
-      {isBusyModalOpen ? (
-        <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="busy-modal-title">
-          <div className="modal-card">
+      <ModalDialog
+        isOpen={isBusyModalOpen}
+        onClose={() => { setIsBusyModalOpen(false); setError(''); }}
+        labelledBy="busy-modal-title"
+        canClose={!busy}
+      >
             <div className="panel-heading">
               <div>
                 <p className="eyebrow">TIME COMMITMENT</p>
@@ -1592,13 +1597,16 @@ function App() {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      ) : null}
+      </ModalDialog>
 
-      {recurrencePrompt ? (
-        <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="recurrence-scope-title">
-          <div className="modal-card">
+      <ModalDialog
+        isOpen={Boolean(recurrencePrompt)}
+        onClose={() => setRecurrencePrompt(null)}
+        labelledBy="recurrence-scope-title"
+        canClose={!busy}
+      >
+        {recurrencePrompt ? (
+          <>
             <div className="panel-heading">
               <div>
                 <p className="eyebrow">{recurrencePrompt.action === 'edit' ? 'EDIT RECURRING TASK' : 'DELETE RECURRING TASK'}</p>
@@ -1649,14 +1657,19 @@ function App() {
             >
               Cancel
             </button>
-          </div>
-        </div>
-      ) : null}
+          </>
+        ) : null}
+      </ModalDialog>
 
       {/* Modal Dialog for In-Place Task Editing */}
-      {editingTask ? (
-        <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="edit-task-title">
-          <div className="modal-card">
+      <ModalDialog
+        isOpen={Boolean(editingTask)}
+        onClose={() => { setEditingTask(null); setEditingSeries(false); setError(''); }}
+        labelledBy="edit-task-title"
+        canClose={!busy}
+      >
+        {editingTask ? (
+          <>
             <div className="panel-heading">
               <div>
                 <p className="eyebrow">TASK EDITING · ID #{editingTask.id}</p>
@@ -1776,9 +1789,9 @@ function App() {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      ) : null}
+          </>
+        ) : null}
+      </ModalDialog>
 
     </div>
   )

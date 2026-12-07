@@ -1,5 +1,13 @@
-import React from 'react'
+import React, { useEffect, useRef } from 'react'
 import { HistoryIcon, CloseIcon } from './Icons'
+
+const DRAWER_FOCUSABLE = [
+  'button:not([disabled])',
+  'a[href]',
+  'input:not([disabled])',
+  'select:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(', ')
 
 export function Sidebar({
   activePage,
@@ -8,6 +16,61 @@ export function Sidebar({
   mobileOpen,
   setMobileOpen,
 }) {
+  const asideRef = useRef(null)
+  const closeBtnRef = useRef(null)
+  const setMobileOpenRef = useRef(setMobileOpen)
+
+  useEffect(() => {
+    setMobileOpenRef.current = setMobileOpen
+  }, [setMobileOpen])
+
+  useEffect(() => {
+    if (!mobileOpen) return undefined
+
+    const previousFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const asideEl = asideRef.current
+    if (closeBtnRef.current) {
+      closeBtnRef.current.focus()
+    } else if (asideEl) {
+      const first = asideEl.querySelector(DRAWER_FOCUSABLE)
+      first?.focus()
+    }
+
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setMobileOpenRef.current?.(false)
+        return
+      }
+      if (event.key === 'Tab' && asideRef.current) {
+        const focusables = Array.from(asideRef.current.querySelectorAll(DRAWER_FOCUSABLE))
+        if (focusables.length === 0) return
+        const first = focusables[0]
+        const last = focusables[focusables.length - 1]
+        const active = document.activeElement
+        if (!asideRef.current.contains(active)) {
+          event.preventDefault()
+          ;(event.shiftKey ? last : first).focus()
+          return
+        }
+        if (event.shiftKey && active === first) {
+          event.preventDefault()
+          last.focus()
+        } else if (!event.shiftKey && active === last) {
+          event.preventDefault()
+          first.focus()
+        }
+      }
+    }
+
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown)
+      if (previousFocused && previousFocused.isConnected && typeof previousFocused.focus === 'function') {
+        previousFocused.focus()
+      }
+    }
+  }, [mobileOpen])
   const navItems = [
     {
       id: 'today',
@@ -128,7 +191,14 @@ export function Sidebar({
           aria-hidden="true"
         />
       )}
-      <aside className={`sidebar ${mobileOpen ? 'open' : ''}`} aria-label="Main navigation">
+      <aside
+        id="main-navigation-sidebar"
+        ref={asideRef}
+        className={`sidebar ${mobileOpen ? 'open' : ''}`}
+        role={mobileOpen ? 'dialog' : undefined}
+        aria-modal={mobileOpen ? true : undefined}
+        aria-label="Main navigation"
+      >
         <div className="sidebar-header">
           <button
             type="button"
@@ -141,6 +211,7 @@ export function Sidebar({
           </button>
           {mobileOpen && (
             <button
+              ref={closeBtnRef}
               type="button"
               className="sidebar-close-btn"
               onClick={() => setMobileOpen(false)}

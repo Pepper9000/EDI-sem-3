@@ -248,7 +248,7 @@ export function TasksPage({
           {/* Completed Tasks Archive */}
           {completedTasks.length > 0 && (
             <section className="panel completed-archive-panel">
-              <div className="panel-heading" style={{ cursor: 'pointer' }} onClick={() => setShowCompleted(!showCompleted)}>
+              <div className="panel-heading">
                 <div>
                   <span className="eyebrow">COMPLETED ARCHIVE</span>
                   <h2>Completed Tasks ({completedTasks.length})</h2>
@@ -256,6 +256,8 @@ export function TasksPage({
                 <button
                   type="button"
                   className="button button-quiet button-sm"
+                  onClick={() => setShowCompleted(!showCompleted)}
+                  aria-expanded={showCompleted}
                   aria-label={showCompleted ? 'Collapse completed' : 'Expand completed'}
                 >
                   {showCompleted ? (

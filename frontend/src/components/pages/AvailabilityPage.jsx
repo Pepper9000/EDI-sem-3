@@ -204,6 +204,7 @@ export function AvailabilityPage({
           <button
             type="button"
             className={`button ${isAddingTime ? 'button-quiet' : 'button-primary'} button-sm`}
+            aria-expanded={isAddingTime}
             onClick={() => {
               setIsAddingTime(!isAddingTime)
               setValidationError('')
@@ -240,6 +241,7 @@ export function AvailabilityPage({
                 <button
                   type="button"
                   className={`type-select-btn ${timeCategory === 'available' ? 'selected available' : ''}`}
+                  aria-pressed={timeCategory === 'available'}
                   onClick={() => setTimeCategory('available')}
                 >
                   <span className="type-icon"><CheckIcon size={16} /></span>
@@ -251,6 +253,7 @@ export function AvailabilityPage({
                 <button
                   type="button"
                   className={`type-select-btn ${timeCategory === 'busy' ? 'selected busy' : ''}`}
+                  aria-pressed={timeCategory === 'busy'}
                   onClick={() => setTimeCategory('busy')}
                 >
                   <span className="type-icon"><LockIcon size={16} /></span>
@@ -269,6 +272,7 @@ export function AvailabilityPage({
                 <button
                   type="button"
                   className={`toggle-btn ${recurrenceType === 'weekly' ? 'active' : ''}`}
+                  aria-pressed={recurrenceType === 'weekly'}
                   onClick={() => setRecurrenceType('weekly')}
                 >
                   <><RepeatIcon size={13} /> Weekly Recurring</>
@@ -276,6 +280,7 @@ export function AvailabilityPage({
                 <button
                   type="button"
                   className={`toggle-btn ${recurrenceType === 'single' ? 'active' : ''}`}
+                  aria-pressed={recurrenceType === 'single'}
                   onClick={() => setRecurrenceType('single')}
                 >
                   Single Date
@@ -286,7 +291,7 @@ export function AvailabilityPage({
             {/* Step 3: Date or Weekday Chips */}
             {recurrenceType === 'weekly' ? (
               <div className="step-group">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                <div className="weekday-header-row">
                   <span className="step-label">Active Weekdays:</span>
                   <div className="weekday-presets-row" style={{ margin: 0 }}>
                     <button type="button" className="button button-quiet button-xs" onClick={() => handleWeekdayPreset('weekdays')}>

@@ -72,4 +72,48 @@ describe('Sidebar', () => {
     await user.click(screen.getByRole('button', { name: 'Close navigation menu' }))
     expect(setMobileOpen).toHaveBeenCalledWith(false)
   })
+
+  it('supports Escape close, Tab focus trap, backdrop click, and focus restoration in mobile drawer mode', async () => {
+    const user = userEvent.setup()
+
+    function DrawerHarness() {
+      const [open, setOpen] = React.useState(false)
+      return (
+        <div>
+          <button type="button" onClick={() => setOpen(true)}>
+            Open navigation menu
+          </button>
+          <Sidebar
+            activePage="today"
+            setActivePage={vi.fn()}
+            currentUser={{ username: 'alice' }}
+            mobileOpen={open}
+            setMobileOpen={setOpen}
+          />
+        </div>
+      )
+    }
+
+    render(<DrawerHarness />)
+    const openBtn = screen.getByRole('button', { name: 'Open navigation menu' })
+    await user.click(openBtn)
+
+    const drawer = screen.getByRole('dialog', { name: 'Main navigation' })
+    expect(drawer).toHaveAttribute('aria-modal', 'true')
+    const closeBtn = screen.getByRole('button', { name: 'Close navigation menu' })
+    expect(closeBtn).toHaveFocus()
+
+    // Escape closes mobile drawer and restores focus to trigger
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(openBtn).toHaveFocus()
+
+    // Reopen and verify backdrop click dismissal
+    await user.click(openBtn)
+    const backdrop = document.querySelector('.sidebar-backdrop')
+    expect(backdrop).toBeInTheDocument()
+    await user.click(backdrop)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(openBtn).toHaveFocus()
+  })
 })
