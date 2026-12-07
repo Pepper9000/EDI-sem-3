@@ -1,6 +1,6 @@
 # PROJECT_STATUS.md — DayPlan (Chronos)
 
-**Overall Status:** M00–M10.2 implementation is complete, including recurring task series, dedicated Settings, persistent per-user recovery preferences, Manual Wearable Snapshot integration, 375px mobile overflow fixes on Tasks and Readiness, and dark-theme contrast/pre-paint fixes. M10.2 browser verification confirmed the Manual Wearable Snapshot lifecycle (`POST`/`GET`/`DELETE`), persistence, biological-state updates, dark-theme contrast, and zero horizontal overflow on Tasks, Readiness, and Settings at 375×812. The full backend and frontend suites pass.
+**Overall Status:** M00–M11.1 implementation is complete, including recurring task series, dedicated Settings, persistent per-user recovery preferences, Manual Wearable Snapshot integration, 375px mobile overflow fixes on Tasks and Readiness, dark-theme contrast/pre-paint fixes, and Vitest + React Testing Library foundational component testing (`Header`, `Sidebar`, `RecurrenceFields`, `TasksPage`, `ReadinessPage`, `SettingsPage`). The full backend, Node unit, and Vitest component suites pass.
 
 ---
 
@@ -67,6 +67,10 @@
   - Fixed 375px mobile horizontal overflow on Tasks and Readiness (`index.css`: `minmax(0, 1fr)` responsive grid tracks, `min-width: 0` on columns/inputs/sliders, stacked `.two-fields`, wrapping task rows, and mobile-safe energy/breakdown/circadian grids).
   - Fixed dark-theme contrast on `.trust-banner`, `.meta-chip`, `.unified-add-time-panel`, `.insights-caution-box`, and `.calendar-day-track.track-today`, plus `system` theme pre-paint resolution in `frontend/index.html`.
   - Added `backend/tests/test_wearable_integration.py`, `frontend/src/utils/wearable.js`, `frontend/src/utils/wearable.test.js`, and wearable API/wiring tests in `frontend/src/services/api.test.js`.
+- **M11.1 (Testing Infrastructure & Foundational Component Tests):**
+  - Added `vitest`, `@testing-library/react`, `@testing-library/user-event`, `@testing-library/jest-dom`, and `jsdom` devDependencies in `frontend/package.json` with `frontend/vitest.config.js` (`jsdom`, `include: ['src/**/*.test.jsx']`) and `frontend/src/vitestSetup.js` (DOM cleanup, `matchMedia`/storage polyfills, and default `fetch` rejection to prevent backend contact).
+  - Separated Node test discovery (`test:unit` / `node --test` over `*.test.js` without shell globs) from Vitest (`test:components` / `vitest run` over `*.test.jsx`), and added combined `npm test`.
+  - Added 14 real DOM component tests across 6 files: `Header.test.jsx` (3), `Sidebar.test.jsx` (2), `RecurrenceFields.test.jsx` (2), `TasksPage.test.jsx` (3), `ReadinessPage.test.jsx` (2), and `SettingsPage.test.jsx` (2).
 
 ---
 
@@ -159,6 +163,13 @@ cd "C:\EDI sem 3\frontend"
 - **M10.2 Production Build:** Passed (37 modules).
 - **M10.2 Browser Verification:** On an isolated temporary database (`http://127.0.0.1:8000/`), registered a user, saved sample wearable metrics in Settings (`No snapshot` → `Snapshot saved`), confirmed persistence across reload, verified Readiness Biological Energy Breakdown (`Manual`, `Circadian`, `Wearable (Heuristic)`, `Effective`), verified light/dark contrast across pages and `system` theme reload (`data-theme="dark"`), cleared the snapshot (`Snapshot saved` → `No snapshot` with fallback to manual energy), and confirmed zero horizontal overflow (`html` `width: 360px` with 15px scrollbar at `375×812`, `0` overflowing elements) on Tasks (with recurrence expanded), Settings, and Readiness.
 - **M10.2 Diff Check:** `git diff --check` passed.
+- **M11.1 Node Unit Tests (`node --test`):** **105 passed, 0 failed**.
+- **M11.1 Vitest Component Tests (`npm run test:components`):** **6 files, 14 passed, 0 failed**.
+- **M11.1 Combined Frontend Tests (`npm test`):** **119 passed, 0 failed** (`105` Node + `14` Vitest).
+- **M11.1 Frontend Lint (`oxlint`):** **0 warnings, 0 errors** (37 files, 104 rules).
+- **M11.1 Production Build (`vite build`):** Passed (37 modules).
+- **M11.1 Full Backend Suite (`pytest -q`):** **231 passed, 0 failed** (3 existing `slowapi` deprecation warnings).
+- **M11.1 Diff Check:** `git diff --check` passed.
 
 ---
 
@@ -175,14 +186,16 @@ cd "C:\EDI sem 3\frontend"
 5. **Occurrence exception scope:** A skipped or individually deleted occurrence is permanent; this milestone does not add a per-occurrence restore action or recurrence-specific exception editing.
 
 ### Remaining Product & Test Gaps
-- Zero automated React DOM/Playwright/E2E component tests.
+- Zero automated Playwright E2E tests (planned in M11.2–M11.4); `App.jsx`, `TodayPage.jsx`, `CalendarPage.jsx`, `AvailabilityPage.jsx`, `InsightsPage.jsx`, `FeedbackPage.jsx`, `HistoryPage.jsx`, and `HelpPage.jsx` still lack rendered DOM tests.
 - Unused endpoints in UI: `/availability/weekly/preview`, `/readiness/history`.
-- `README.md` is outdated relative to M01–M10.2.
+- `README.md` is outdated relative to M01–M11.1.
 
 ---
 
 ## Prioritized Roadmap & Recommended Next Milestone
-1. **M10.3 (Not Started):** Automated React component/E2E tests (Playwright or Vitest+RTL), review unused `/availability/weekly/preview` and `/readiness/history` endpoints, and refresh `README.md`.
+1. **M11.2 (Not Started):** Critical workflow Playwright E2E tests (auth, tasks/recurrence, availability/calendar D&D, readiness/wearable, settings/isolation).
+2. **M11.3 (Not Started):** Responsive (`1440×900`, `375×812`), theme (`light`/`dark`/`system`), calendar alignment, and modal accessibility tests.
+3. **M11.4 (Not Started):** Feedback investigation/regression tests and backend test isolation cleanup (`test_history_and_notes.py`, `test_pass1_fixes.py`).
 
 ### M08 Acceptance Criteria
 - M08.1 browser verification covers deadline warnings, Insights ML states, Calendar alignment, logout, and 375px layout; the reported Feedback exception remains unreproduced.
