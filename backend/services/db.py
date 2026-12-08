@@ -76,6 +76,7 @@ def _migrate_to_tenant_aware_schema(conn: sqlite3.Connection) -> None:
                     hashed_password TEXT,
                     is_active INTEGER NOT NULL DEFAULT 1,
                     token_version INTEGER NOT NULL DEFAULT 1,
+                    profile_picture TEXT DEFAULT NULL,
                     created_at TEXT NOT NULL DEFAULT (datetime('now'))
                 );
             """)
@@ -344,6 +345,7 @@ def init_db(db_path: Path | str | None = None) -> None:
                     hashed_password TEXT,
                     is_active INTEGER NOT NULL DEFAULT 1,
                     token_version INTEGER NOT NULL DEFAULT 1,
+                    profile_picture TEXT DEFAULT NULL,
                     created_at TEXT NOT NULL DEFAULT (datetime('now'))
                 );
             """)
@@ -352,6 +354,8 @@ def init_db(db_path: Path | str | None = None) -> None:
             user_cols = {row["name"] for row in cursor.fetchall()}
             if "token_version" not in user_cols:
                 conn.execute("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1;")
+            if "profile_picture" not in user_cols:
+                conn.execute("ALTER TABLE users ADD COLUMN profile_picture TEXT DEFAULT NULL;")
 
             conn.execute("""
                 INSERT OR IGNORE INTO users (id, username, email, hashed_password, is_active, token_version)
@@ -736,7 +740,7 @@ def get_user_by_id(user_id: int, db_path: Path | str | None = None) -> dict[str,
     conn = get_connection(db_path)
     try:
         cursor = conn.execute(
-            "SELECT id, username, email, hashed_password, is_active, token_version, created_at FROM users WHERE id = ?",
+            "SELECT id, username, email, hashed_password, is_active, token_version, profile_picture, created_at FROM users WHERE id = ?",
             (user_id,),
         )
         row = cursor.fetchone()
@@ -749,7 +753,7 @@ def get_user_by_username(username: str, db_path: Path | str | None = None) -> di
     conn = get_connection(db_path)
     try:
         cursor = conn.execute(
-            "SELECT id, username, email, hashed_password, is_active, token_version, created_at FROM users WHERE username = ? COLLATE NOCASE",
+            "SELECT id, username, email, hashed_password, is_active, token_version, profile_picture, created_at FROM users WHERE username = ? COLLATE NOCASE",
             (username.strip(),),
         )
         row = cursor.fetchone()
@@ -762,11 +766,29 @@ def get_user_by_email(email: str, db_path: Path | str | None = None) -> dict[str
     conn = get_connection(db_path)
     try:
         cursor = conn.execute(
-            "SELECT id, username, email, hashed_password, is_active, token_version, created_at FROM users WHERE email = ? COLLATE NOCASE",
+            "SELECT id, username, email, hashed_password, is_active, token_version, profile_picture, created_at FROM users WHERE email = ? COLLATE NOCASE",
             (email.strip(),),
         )
         row = cursor.fetchone()
         return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def update_user_profile_picture(
+    user_id: int,
+    profile_picture: str | None,
+    db_path: Path | str | None = None,
+) -> bool:
+    """Persist or clear the authenticated user's normalized profile picture data URI."""
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            cursor = conn.execute(
+                "UPDATE users SET profile_picture = ? WHERE id = ?",
+                (profile_picture, user_id),
+            )
+            return cursor.rowcount == 1
     finally:
         conn.close()
 

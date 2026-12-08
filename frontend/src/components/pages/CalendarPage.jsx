@@ -733,9 +733,12 @@ export function CalendarPage({
               </div>
               <span className="subtle-pill">{unscheduledTasksList.length} unplaced</span>
             </div>
-            <p className="unscheduled-sidebar-desc">
-              Drag tasks into any available day column or click Move to pick a time.
-            </p>
+            <details className="editorial-disclosure">
+              <summary>Placement guide</summary>
+              <p className="unscheduled-sidebar-desc">
+                Drag tasks into any available day column or click Move to pick a time.
+              </p>
+            </details>
 
             {deadlineWarnings.length > 0 ? (() => {
               const overdueCount = deadlineWarnings.filter((w) => w.is_overdue).length

@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 from services import auth, db
 from services.limiter import limiter
+from services.profile_pictures import validate_and_normalize_profile_picture
 from services.state import get_active_db_path, get_current_user
 
 logger = logging.getLogger(__name__)
@@ -28,7 +29,22 @@ class UserProfileResponse(BaseModel):
     id: int
     username: str
     email: str | None = None
+    profile_picture: str | None = None
     created_at: str | None = None
+
+
+class ProfilePictureUpdateRequest(BaseModel):
+    image_data: str = Field(..., min_length=16, max_length=3_200_000)
+
+
+def _build_user_profile(user: dict[str, Any]) -> UserProfileResponse:
+    return UserProfileResponse(
+        id=user["id"],
+        username=user["username"],
+        email=user.get("email"),
+        profile_picture=user.get("profile_picture"),
+        created_at=str(user.get("created_at") or ""),
+    )
 
 
 class TokenResponse(BaseModel):
@@ -111,12 +127,7 @@ def register(request: Request, body: RegisterRequest):
         access_token=token,
         refresh_token=refresh_token,
         token_type="bearer",
-        user=UserProfileResponse(
-            id=new_user["id"],
-            username=new_user["username"],
-            email=new_user.get("email"),
-            created_at=str(new_user.get("created_at") or ""),
-        ),
+        user=_build_user_profile(new_user),
     )
 
 
@@ -169,12 +180,7 @@ def login(request: Request, body: LoginRequest):
         access_token=token,
         refresh_token=refresh_token,
         token_type="bearer",
-        user=UserProfileResponse(
-            id=user["id"],
-            username=user["username"],
-            email=user.get("email"),
-            created_at=str(user.get("created_at") or ""),
-        ),
+        user=_build_user_profile(user),
     )
 
 
@@ -219,12 +225,7 @@ def refresh_session(request: Request, body: RefreshTokenRequest):
         access_token=new_access_token,
         refresh_token=new_refresh_token,
         token_type="bearer",
-        user=UserProfileResponse(
-            id=user["id"],
-            username=user["username"],
-            email=user.get("email"),
-            created_at=str(user.get("created_at") or ""),
-        ),
+        user=_build_user_profile(user),
     )
 
 
@@ -242,9 +243,53 @@ def logout(current_user: dict[str, Any] = Depends(get_current_user)):
 
 @router.get("/me", response_model=UserProfileResponse)
 def get_me(current_user: dict[str, Any] = Depends(get_current_user)):
-    return UserProfileResponse(
-        id=current_user["id"],
-        username=current_user["username"],
-        email=current_user.get("email"),
-        created_at=str(current_user.get("created_at") or ""),
+    return _build_user_profile(current_user)
+
+
+@router.put("/profile-picture", response_model=UserProfileResponse)
+def update_profile_picture(
+    body: ProfilePictureUpdateRequest,
+    current_user: dict[str, Any] = Depends(get_current_user),
+):
+    """Validate and save a profile picture strictly for the authenticated user."""
+    try:
+        normalized_picture = validate_and_normalize_profile_picture(body.image_data)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    active_db = get_active_db_path()
+    updated = db.update_user_profile_picture(
+        current_user["id"], normalized_picture, db_path=active_db
     )
+    if not updated:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User account not found",
+        )
+
+    refreshed_user = db.get_user_by_id(current_user["id"], db_path=active_db)
+    if not refreshed_user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User account not found",
+        )
+    return _build_user_profile(refreshed_user)
+
+
+@router.delete("/profile-picture", response_model=UserProfileResponse)
+def delete_profile_picture(
+    current_user: dict[str, Any] = Depends(get_current_user),
+):
+    """Remove the authenticated user's profile picture and revert to default initials."""
+    active_db = get_active_db_path()
+    db.update_user_profile_picture(current_user["id"], None, db_path=active_db)
+    refreshed_user = db.get_user_by_id(current_user["id"], db_path=active_db)
+    if not refreshed_user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User account not found",
+        )
+    return _build_user_profile(refreshed_user)

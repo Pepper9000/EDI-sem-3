@@ -1,4 +1,5 @@
-import React from 'react'
+import React, { useRef, useState } from 'react'
+import { prepareAvatarDataUri } from '../../utils/profilePicture'
 import {
   EMPTY_WEARABLE_DRAFT,
   SAMPLE_WEARABLE_SNAPSHOT,
@@ -21,14 +22,61 @@ export function SettingsPage({
   handleWearableClear,
   biologicalState = null,
   currentUser,
+  onSaveProfilePicture,
+  onRemoveProfilePicture,
   onLogout,
   busy,
   error = '',
 }) {
+  const fileInputRef = useRef(null)
+  const [avatarPreview, setAvatarPreview] = useState(null)
+  const [avatarError, setAvatarError] = useState('')
+  const [preparingAvatar, setPreparingAvatar] = useState(false)
+
   const wearableStatusLabel = getWearableStatusLabel(wearableData)
   const wearableEnergyEstimate = biologicalState?.wearable_energy ?? computeWearableEnergyPreview(wearableData)
   const effectiveEnergy = biologicalState?.effective_energy ?? null
   const draftMatchesSaved = isWearableDraftMatchingSnapshot(wearableDraft, wearableData)
+
+  const savedAvatar = currentUser?.profile_picture || null
+  const displayAvatar = avatarPreview || savedAvatar
+  const userInitial = (currentUser?.username || 'User').charAt(0).toUpperCase()
+
+  const handleFileChange = async (event) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    setAvatarError('')
+    setPreparingAvatar(true)
+    try {
+      const prepared = await prepareAvatarDataUri(file)
+      setAvatarPreview(prepared)
+    } catch (err) {
+      setAvatarError(err.message || 'Unable to process image.')
+      setAvatarPreview(null)
+    } finally {
+      setPreparingAvatar(false)
+    }
+  }
+
+  const handleSaveAvatar = async () => {
+    if (!avatarPreview || !onSaveProfilePicture) return
+    setAvatarError('')
+    try {
+      await onSaveProfilePicture(avatarPreview)
+      setAvatarPreview(null)
+    } catch (err) {
+      setAvatarError(err.message || 'Could not save profile picture.')
+    }
+  }
+
+  const handleRemoveAvatar = async () => {
+    setAvatarError('')
+    setAvatarPreview(null)
+    if (onRemoveProfilePicture) {
+      await onRemoveProfilePicture()
+    }
+  }
 
   return (
     <div className="settings-page-content">
@@ -136,10 +184,94 @@ export function SettingsPage({
               <h2 id="settings-account-title">Account</h2>
             </div>
           </div>
+
+          <div className="settings-avatar-card">
+            <div className="settings-avatar-preview-frame" aria-label="Profile picture preview">
+              {displayAvatar ? (
+                <img
+                  src={displayAvatar}
+                  alt={avatarPreview ? 'Selected profile picture preview' : `${currentUser?.username || 'User'} profile picture`}
+                  className="settings-avatar-img"
+                />
+              ) : (
+                <span className="settings-avatar-initials" aria-hidden="true">{userInitial}</span>
+              )}
+            </div>
+
+            <div className="settings-avatar-meta">
+              <div className="settings-avatar-identity">
+                <strong>{currentUser?.username || 'User'}</strong>
+                <span className="subtext">
+                  {avatarPreview ? 'Unsaved preview · Square centered crop' : 'JPEG, PNG, or WebP · Max 2 MB'}
+                </span>
+              </div>
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                className="sr-only"
+                aria-label="Choose profile picture file"
+                onChange={handleFileChange}
+                disabled={Boolean(busy) || preparingAvatar}
+              />
+
+              <div className="settings-avatar-actions">
+                <button
+                  type="button"
+                  className="button button-quiet button-sm"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={Boolean(busy) || preparingAvatar}
+                >
+                  {preparingAvatar ? 'Loading…' : displayAvatar ? 'Replace picture' : 'Upload picture'}
+                </button>
+
+                {avatarPreview && (
+                  <>
+                    <button
+                      type="button"
+                      className="button button-primary button-sm"
+                      onClick={handleSaveAvatar}
+                      disabled={Boolean(busy) || preparingAvatar}
+                    >
+                      {busy === 'avatar' ? 'Saving…' : 'Save picture'}
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-quiet button-sm"
+                      onClick={() => {
+                        setAvatarPreview(null)
+                        setAvatarError('')
+                      }}
+                      disabled={Boolean(busy)}
+                    >
+                      Cancel
+                    </button>
+                  </>
+                )}
+
+                {savedAvatar && !avatarPreview && (
+                  <button
+                    type="button"
+                    className="button button-danger-quiet button-sm"
+                    onClick={handleRemoveAvatar}
+                    disabled={Boolean(busy)}
+                  >
+                    Remove picture
+                  </button>
+                )}
+              </div>
+
+              {avatarError && (
+                <p className="field-error" role="alert" style={{ marginTop: '6px' }}>{avatarError}</p>
+              )}
+            </div>
+          </div>
+
           <div className="settings-account-row">
             <div>
-              <strong>{currentUser?.username || 'User'}</strong>
-              <span className="subtext">Standard account</span>
+              <span className="eyebrow" style={{ display: 'block', marginBottom: '2px' }}>SESSION</span>
+              <span className="subtext">Signed in as {currentUser?.username || 'User'}</span>
             </div>
             <button type="button" className="button button-quiet" onClick={onLogout} disabled={Boolean(busy)}>
               Sign out

@@ -11,6 +11,7 @@ test.describe('Authentication & Multi-Tenant Isolation', () => {
   test('validates registration password length, registers user, persists session across reload, and logs out', async ({ page }) => {
     const username = uniqueUsername('reg')
     await page.goto('/')
+    await page.getByRole('button', { name: 'Enter Workspace' }).click()
 
     await expect(page.getByRole('heading', { name: 'Sign in to DayPlan' })).toBeVisible()
     await page.getByRole('button', { name: 'Create one' }).click()
@@ -27,14 +28,14 @@ test.describe('Authentication & Multi-Tenant Isolation', () => {
     await page.getByRole('button', { name: 'Create Account' }).click()
 
     await expect(page.getByRole('heading', { name: "Today's Briefing" })).toBeVisible()
-    await expect(page.getByText(username, { exact: true })).toBeVisible()
+    await expect(page.locator('.header-account-name').getByText(username, { exact: true })).toBeVisible()
 
     await page.reload()
     await expect(page.getByRole('heading', { name: "Today's Briefing" })).toBeVisible()
-    await expect(page.getByText(username, { exact: true })).toBeVisible()
+    await expect(page.locator('.header-account-name').getByText(username, { exact: true })).toBeVisible()
 
-    await navigateToTab(page, 'Settings')
-    await page.getByRole('button', { name: 'Sign out' }).click()
+    await page.getByRole('button', { name: `Account menu for ${username}` }).click()
+    await page.getByRole('menuitem', { name: 'Log out' }).click()
 
     await expect(page.getByRole('heading', { name: 'Sign in to DayPlan' })).toBeVisible()
     const storedTokens = await page.evaluate(() => ({
@@ -45,12 +46,15 @@ test.describe('Authentication & Multi-Tenant Isolation', () => {
     expect(storedTokens.refresh).toBeNull()
 
     await page.reload()
+    await expect(page.getByRole('heading', { name: 'DAY PLAN', level: 1 })).toBeVisible()
+    await page.getByRole('button', { name: 'Enter Workspace' }).click()
     await expect(page.getByRole('heading', { name: 'Sign in to DayPlan' })).toBeVisible()
   })
 
   test('rejects invalid login credentials and signs in valid user', async ({ page }) => {
     const user = seedIsolatedUser({ prefix: 'login' })
     await page.goto('/')
+    await page.getByRole('button', { name: 'Enter Workspace' }).click()
 
     await page.getByLabel('Username').fill(user.username)
     await page.getByLabel('Password').fill('WrongPassword999!')
@@ -61,7 +65,7 @@ test.describe('Authentication & Multi-Tenant Isolation', () => {
     await page.getByRole('button', { name: 'Sign In' }).click()
 
     await expect(page.getByRole('heading', { name: "Today's Briefing" })).toBeVisible()
-    await expect(page.getByText(user.username, { exact: true })).toBeVisible()
+    await expect(page.locator('.header-account-name').getByText(user.username, { exact: true })).toBeVisible()
 
     await page.reload()
     await expect(page.getByRole('heading', { name: "Today's Briefing" })).toBeVisible()
@@ -83,15 +87,18 @@ test.describe('Authentication & Multi-Tenant Isolation', () => {
       [validRefreshUser.accessToken, validRefreshUser.refreshToken],
     )
 
+    // Refreshing / keeps Narrative Overview visible while silently refreshing tokens
     await page.reload()
+    await expect(page.getByRole('heading', { name: 'DAY PLAN', level: 1 })).toBeVisible()
+    await page.getByRole('button', { name: 'Enter Workspace' }).click()
     await expect(page.getByRole('heading', { name: "Today's Briefing" })).toBeVisible()
-    await expect(page.getByText(validRefreshUser.username, { exact: true })).toBeVisible()
+    await expect(page.locator('.header-account-name').getByText(validRefreshUser.username, { exact: true })).toBeVisible()
 
     const refreshedAccess = await page.evaluate(() => sessionStorage.getItem('dayplan_access_token'))
     expect(refreshedAccess).toBeTruthy()
     expect(refreshedAccess).not.toBe(validRefreshUser.accessToken)
 
-    // Now simulate an expired refresh token alongside an expired access token
+    // Now simulate an expired refresh token alongside an expired access token inside /today
     const expiredSessionUser = seedIsolatedUser({
       prefix: 'refresh_exp',
       accessExpireSeconds: -30,
@@ -141,7 +148,7 @@ test.describe('Authentication & Multi-Tenant Isolation', () => {
         },
         [userA.accessToken, userA.refreshToken],
       )
-      await pageA.reload()
+      await pageA.goto('/today')
 
       await pageB.goto('/')
       await pageB.evaluate(
@@ -151,7 +158,7 @@ test.describe('Authentication & Multi-Tenant Isolation', () => {
         },
         [userB.accessToken, userB.refreshToken],
       )
-      await pageB.reload()
+      await pageB.goto('/today')
 
       await navigateToTab(pageA, 'Tasks')
       await expect(pageA.getByText('User A Confidential Task')).toBeVisible()

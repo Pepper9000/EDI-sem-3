@@ -26,14 +26,17 @@ const defaultTaskForm = {
 function TasksHarness({
   initialForm = defaultTaskForm,
   tasks = [],
+  history = [],
   onSubmit = vi.fn((e) => e.preventDefault()),
   onToggle = vi.fn(),
   onEdit = vi.fn(),
   onDelete = vi.fn(),
+  onNavigate = vi.fn(),
   busy = '',
   error = '',
 }) {
   const [taskForm, setTaskForm] = useState(initialForm)
+  const [subTab, setSubTab] = useState('active')
   return (
     <TasksPage
       tasks={tasks}
@@ -43,6 +46,11 @@ function TasksHarness({
       handleToggleTaskCompletion={onToggle}
       handleOpenEdit={onEdit}
       handleTaskDelete={onDelete}
+      history={history}
+      todayIso="2026-12-08"
+      onNavigate={onNavigate}
+      activeSubTab={subTab}
+      onSubTabChange={setSubTab}
       busy={busy}
       error={error}
     />
@@ -150,5 +158,57 @@ describe('TasksPage', () => {
     expect(screen.queryByText('Old report')).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Expand completed' }))
     expect(screen.getByText('Old report')).toBeInTheDocument()
+  })
+
+  it('switches between Active Tasks and History tabs, preserves unsaved form drafts, and filters history', async () => {
+    const user = userEvent.setup()
+    const history = [
+      {
+        id: 10,
+        name: 'Sprint Retrospective',
+        duration: 45,
+        difficulty: 3,
+        importance: 4,
+        completed: true,
+        completed_at: '2026-12-08T10:30:00Z',
+        notes: 'Captured action items',
+      },
+      {
+        id: 11,
+        name: 'Daily Hydrate',
+        duration: 15,
+        difficulty: 1,
+        importance: 2,
+        series_id: 4,
+        occurrence_date: '2026-12-07',
+        completed: true,
+        completed_at: '2026-12-07T09:00:00Z',
+      },
+    ]
+
+    render(<TasksHarness history={history} />)
+
+    const nameInput = screen.getByLabelText('Task name')
+    await user.type(nameInput, 'Unsaved Draft Task')
+
+    await user.click(screen.getByRole('tab', { name: /History/i }))
+    expect(screen.getByRole('heading', { name: /Completed Tasks & Execution Log/i })).toBeInTheDocument()
+    expect(screen.getByText('Sprint Retrospective')).toBeInTheDocument()
+    expect(screen.getByText('Daily Hydrate')).toBeInTheDocument()
+
+    // Filter to Recurring only
+    await user.click(screen.getByRole('button', { name: 'Recurring' }))
+    expect(screen.queryByText('Sprint Retrospective')).not.toBeInTheDocument()
+    expect(screen.getByText('Daily Hydrate')).toBeInTheDocument()
+
+    // Filter by search text
+    await user.click(screen.getByRole('button', { name: 'All' }))
+    await user.type(screen.getByPlaceholderText('Filter by task or notes…'), 'Retrospective')
+    expect(screen.getByText('Sprint Retrospective')).toBeInTheDocument()
+    expect(screen.queryByText('Daily Hydrate')).not.toBeInTheDocument()
+
+    // Return to Active Tasks -> draft is preserved
+    await user.click(screen.getByRole('tab', { name: /Active Tasks/i }))
+    expect(screen.getByLabelText('Task name')).toHaveValue('Unsaved Draft Task')
   })
 })

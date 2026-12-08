@@ -1,10 +1,14 @@
 /* ==========================================================================
-   DAYPLAN — DESIGN SYSTEM & TOKENS (WARM IVORY AESTHETIC)
+   DAYPLAN — DESIGN SYSTEM & TOKENS (SWISS EDITORIAL REFLOW SYSTEM)
    ========================================================================== */
 
 :root {
   color-scheme: light;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --font-display: 'Cormorant', Georgia, 'Times New Roman', serif;
+  --font-body: 'Lato', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: 'Red Hat Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  font-family: var(--font-body);
   color: var(--text);
   background: var(--bg);
   font-synthesis: none;
@@ -12,52 +16,55 @@
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 
-  /* Color Palette */
-  --bg: #F7F3EB;
-  --surface: #FFFFFF;
-  --card: #FFFFFF;
-  --elevated: #FDFBF7;
-  --sidebar-bg: #EFE8DC;
-  --sidebar-border: #DFD5C4;
-  --border: #E6DFC8;
-  --border-subtle: #EFE9D9;
+  /* Color Palette — Light Editorial Paper */
+  --bg: #F7F4EE;
+  --surface: #FDF8F5;
+  --surface-lowest: #FFFFFF;
+  --card: #FDF8F5;
+  --elevated: #F3EFE7;
+  --sidebar-bg: #ECE7DD;
+  --sidebar-border: #D5CFC3;
+  --border: #D5CFC3;
+  --border-strong: #8C867B;
+  --border-subtle: #E4DFD4;
 
   /* Accent Colors */
-  --primary: #D85F3C;          /* Coral-orange primary */
-  --primary-hover: #C24F2E;
-  --btn-primary-bg: #C54E2C;
-  --accent-text: #C54E2C;
-  --primary-light: rgba(216, 95, 60, 0.09);
-  --primary-tint: #FDF1ED;
+  --accent: #C84321;           /* Signature vermilion graphic accent */
+  --primary: #A62B09;          /* Accessible vermilion primary ink/fill */
+  --primary-hover: #C84321;
+  --btn-primary-bg: #A62B09;
+  --accent-text: #A62B09;
+  --primary-light: rgba(200, 67, 33, 0.1);
+  --primary-tint: #FFF4F1;
 
-  --teal: #259E91;             /* Secondary teal accent */
-  --teal-hover: #1D8377;
-  --btn-secondary-bg: #1B7D72;
-  --teal-light: rgba(37, 158, 145, 0.09);
-  --teal-tint: #EDF7F6;
+  --teal: #1E6B5A;             /* Forest green secondary accent */
+  --teal-hover: #174E42;
+  --btn-secondary-bg: #1E6B5A;
+  --teal-light: rgba(30, 107, 90, 0.1);
+  --teal-tint: #E2F1EC;
+  --teal-on-tint: #0F3D33;
 
-  /* Legacy Color Aliases (Mapped to new palette) */
-  --cyan: #259E91;
-  --violet: #D85F3C;
-  --amber: #D9822B;
-  --amber-light: rgba(217, 130, 43, 0.1);
-  --danger: #D3455B;
-  --danger-light: rgba(211, 69, 91, 0.09);
+  /* Legacy Color Aliases */
+  --cyan: #1E6B5A;
+  --violet: #C84321;
+  --amber: #9A5B13;
+  --amber-light: #F7EBDD;
+  --danger: #BA1A1A;
+  --danger-light: #FFDAD6;
 
   /* Typography Colors */
-  --text: #292B30;
-  --secondary: #5F646D;
-  --muted: #666B73;
+  --text: #1C1B19;
+  --secondary: #5E5A52;
+  --muted: #5E5A52;
 
-  /* Shadows */
-  --shadow-sm: 0 1px 3px rgba(41, 43, 48, 0.05), 0 1px 2px rgba(41, 43, 48, 0.03);
-  --shadow-md: 0 4px 12px rgba(41, 43, 48, 0.06), 0 1px 3px rgba(41, 43, 48, 0.04);
-  --shadow-lg: 0 10px 25px rgba(41, 43, 48, 0.08);
+  /* Shadows & Radii (Crisp Editorial) */
+  --shadow-sm: 0 1px 2px rgba(28, 27, 25, 0.04);
+  --shadow-md: 0 4px 12px rgba(28, 27, 25, 0.06);
+  --shadow-lg: 0 12px 28px rgba(28, 27, 25, 0.1);
 
-  /* Radii */
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
   --radius-full: 9999px;
 }
 
@@ -3266,40 +3273,44 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg: #14171B;
-  --surface: #1E232A;
-  --card: #1E232A;
-  --elevated: #252B34;
-  --sidebar-bg: #191D23;
-  --sidebar-border: #2A303A;
-  --border: #2E3642;
-  --border-subtle: #242A33;
+  --bg: #141311;
+  --surface: #23211E;
+  --surface-lowest: #1C1B18;
+  --card: #23211E;
+  --elevated: #1C1B18;
+  --sidebar-bg: #1C1B18;
+  --sidebar-border: #3A3732;
+  --border: #3A3732;
+  --border-strong: #79736A;
+  --border-subtle: #2C2A26;
 
-  /* Accent Colors tuned for dark backgrounds */
-  --primary: #F06A42;
-  --primary-hover: #FA7C56;
-  --btn-primary-bg: #C54E2C;
-  --accent-text: #F06A42;
-  --primary-light: rgba(240, 106, 66, 0.16);
-  --primary-tint: #2B1D19;
+  /* Accent Colors tuned for dark ink/paper contrast */
+  --accent: #D95530;
+  --primary: #FFB4A2;
+  --primary-hover: #E0532C;
+  --btn-primary-bg: #C84321;
+  --accent-text: #FFB4A2;
+  --primary-light: rgba(200, 67, 33, 0.22);
+  --primary-tint: #2D1812;
 
-  --teal: #2DC2B2;
-  --teal-hover: #3CD6C5;
-  --btn-secondary-bg: #1B7D72;
-  --teal-light: rgba(45, 194, 178, 0.16);
-  --teal-tint: #162624;
+  --teal: #8FD3C2;
+  --teal-hover: #1E6B5A;
+  --btn-secondary-bg: #1E6B5A;
+  --teal-light: rgba(30, 107, 90, 0.24);
+  --teal-tint: #174E42;
+  --teal-on-tint: #C9EFE5;
 
-  --cyan: #2DC2B2;
-  --violet: #F06A42;
-  --amber: #E8953C;
-  --amber-light: rgba(232, 149, 60, 0.16);
-  --danger: #E25B70;
-  --danger-light: rgba(226, 91, 112, 0.16);
+  --cyan: #8FD3C2;
+  --violet: #FFB4A2;
+  --amber: #F0B46E;
+  --amber-light: rgba(232, 149, 60, 0.18);
+  --danger: #FFB4AB;
+  --danger-light: rgba(147, 0, 10, 0.35);
 
   /* Typography Colors */
-  --text: #F3F5F7;
-  --secondary: #A7B0BD;
-  --muted: #909AA8;
+  --text: #E6E2DE;
+  --secondary: #C4BEB3;
+  --muted: #ACA69C;
 
   /* Shadows */
   --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35), 0 1px 2px rgba(0, 0, 0, 0.25);

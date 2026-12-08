@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { api, clearToken, getToken, setOnAuthError, setRefreshToken, setToken } from './services/api.js'
 import { computeProductivityInsights } from './services/insights.js'
 import { consolidateDeadlineWarnings } from './utils/deadlineWarnings.js'
@@ -8,7 +8,7 @@ import {
   readThemePreference,
   resolveTheme,
 } from './utils/theme.js'
-import { Sidebar } from './components/Sidebar'
+import { NavigationWheel } from './components/NavigationWheel'
 import { Header } from './components/Header'
 import { TodayPage } from './components/pages/TodayPage'
 import { CalendarPage } from './components/pages/CalendarPage'
@@ -17,11 +17,14 @@ import { AvailabilityPage } from './components/pages/AvailabilityPage'
 import { ReadinessPage } from './components/pages/ReadinessPage'
 import { InsightsPage } from './components/pages/InsightsPage'
 import { FeedbackPage } from './components/pages/FeedbackPage'
-import { HelpPage } from './components/pages/HelpPage'
-import { HistoryPage } from './components/pages/HistoryPage'
 import { SettingsPage } from './components/pages/SettingsPage'
+import { HomePage } from './components/pages/HomePage'
+import dayplanLogo from './assets/dayplan-logo.png'
+import { CursorAuraLayer } from './components/editorial/CursorAuraLayer'
+import { WorkspaceAccentSVG } from './components/editorial/ArtworkOrnaments'
 import { RecurrenceFields } from './components/RecurrenceFields'
 import { ModalDialog } from './components/ModalDialog'
+import { buildPathForPage, parseAppLocation } from './utils/navigation.js'
 import {
   EMPTY_WEARABLE_DRAFT,
   normalizeWearableResponse,
@@ -133,8 +136,21 @@ const GRID_END_HOUR = 23
 const PIXELS_PER_MINUTE = 1
 const GRID_HEIGHT = (GRID_END_HOUR - GRID_START_HOUR) * 60 * PIXELS_PER_MINUTE
 
+function syncBrowserUrl(targetPath, replace = false) {
+  if (typeof window === 'undefined' || !window.history) return
+  const current = `${window.location.pathname}${window.location.search}`
+  if (current === targetPath && !window.location.hash) return
+  const method = replace ? 'replaceState' : 'pushState'
+  window.history[method](null, '', targetPath)
+}
+
 function App() {
-  const [activePage, setActivePage] = useState('today')
+  const [initialRoute] = useState(() => (
+    typeof window !== 'undefined'
+      ? parseAppLocation(window.location.pathname, window.location.search, window.location.hash)
+      : { view: 'overview', page: 'today', subTab: 'active' }
+  ))
+  const [activePage, setActivePage] = useState(initialRoute.page)
   const [taskHistory, setTaskHistory] = useState([])
   const [historyLoading, setHistoryLoading] = useState(false)
   const [themePreference, setThemePreference] = useState(readThemePreference)
@@ -165,7 +181,64 @@ function App() {
   const handleToggleTheme = () => {
     setThemePreference(nextThemePreference(theme))
   }
-  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
+  const [motionReduced, setMotionReduced] = useState(() => {
+    try {
+      return typeof localStorage !== 'undefined' && localStorage.getItem('dayplan_motion') === 'reduced'
+    } catch {
+      return false
+    }
+  })
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('reduced-motion', motionReduced)
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('dayplan_motion', motionReduced ? 'reduced' : 'on')
+      }
+    } catch {}
+  }, [motionReduced])
+
+  const handleToggleMotion = () => {
+    setMotionReduced((prev) => !prev)
+  }
+
+  const [publicView, setPublicView] = useState(initialRoute.view === 'overview' ? 'home' : 'auth')
+  const [showingOverview, setShowingOverview] = useState(initialRoute.view === 'overview')
+  const publicViewRef = useRef(publicView)
+  const showingOverviewRef = useRef(showingOverview)
+  useEffect(() => {
+    publicViewRef.current = publicView
+    showingOverviewRef.current = showingOverview
+  }, [publicView, showingOverview])
+  const [tasksSubTab, setTasksSubTab] = useState(initialRoute.subTab)
+  const navigateToPage = useCallback((pageId) => {
+    setShowingOverview(false)
+    if (pageId === 'history') {
+      setTasksSubTab('history')
+      setActivePage('tasks')
+      syncBrowserUrl('/tasks?tab=history')
+      return
+    }
+    if (pageId === 'help') {
+      setActivePage('today')
+      syncBrowserUrl('/today')
+      return
+    }
+    if (pageId === 'tasks') {
+      setActivePage('tasks')
+      syncBrowserUrl(buildPathForPage('tasks', tasksSubTab))
+      return
+    }
+    setActivePage(pageId)
+    syncBrowserUrl(buildPathForPage(pageId))
+  }, [tasksSubTab])
+
+  const handleTasksSubTabChange = useCallback((nextTab) => {
+    setTasksSubTab(nextTab)
+    if (activePage === 'tasks' && !showingOverview) {
+      syncBrowserUrl(buildPathForPage('tasks', nextTab), true)
+    }
+  }, [activePage, showingOverview])
   const [tasks, setTasks] = useState([])
   const [availability, setAvailability] = useState([])
   const [feedback, setFeedback] = useState([])
@@ -312,7 +385,7 @@ function App() {
     setAvailabilityForm(defaultAvailabilityForm)
     setWeeklyForm(defaultWeeklyForm)
     setActivePage('today')
-    setMobileSidebarOpen(false)
+    setTasksSubTab('active')
     setBusyBlockForm({ date: pageDate, start_time: '12:00', end_time: '13:00' })
     setSelectedBusyWeekdays(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'])
     setSelectedWeekdays(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'])
@@ -355,7 +428,15 @@ function App() {
 
   useEffect(() => {
     setOnAuthError(() => {
+      const wasOnOverview = showingOverviewRef.current && publicViewRef.current === 'home'
       clearSensitiveState('Session expired. Please sign in again.')
+      if (wasOnOverview) {
+        setShowingOverview(true)
+        setPublicView('home')
+      } else {
+        setShowingOverview(false)
+        setPublicView('auth')
+      }
       setAuthLoading(false)
     })
 
@@ -387,6 +468,29 @@ function App() {
   }, [clearSensitiveState])
 
   useEffect(() => {
+    const handlePopState = () => {
+      const route = parseAppLocation(window.location.pathname, window.location.search, window.location.hash)
+      if (route.view === 'overview') {
+        setShowingOverview(true)
+        setPublicView('home')
+        return
+      }
+      if (route.view === 'auth') {
+        setShowingOverview(false)
+        setPublicView('auth')
+        return
+      }
+      setActivePage(route.page)
+      setTasksSubTab(route.subTab)
+      setShowingOverview(false)
+      setPublicView('auth')
+    }
+
+    window.addEventListener('popstate', handlePopState)
+    return () => window.removeEventListener('popstate', handlePopState)
+  }, [])
+
+  useEffect(() => {
     if (currentUser) {
       const loadId = window.setTimeout(loadDashboard, 0)
       return () => window.clearTimeout(loadId)
@@ -414,10 +518,23 @@ function App() {
           email: authForm.email || undefined,
         })
       }
+      const intendedRoute = typeof window !== 'undefined'
+        ? parseAppLocation(window.location.pathname, window.location.search, window.location.hash)
+        : { view: 'overview', page: 'today', subTab: 'active' }
       clearSensitiveState()
       setToken(result.access_token)
       if (result.refresh_token) {
         setRefreshToken(result.refresh_token)
+      }
+      if (intendedRoute.view === 'workspace') {
+        setActivePage(intendedRoute.page)
+        setTasksSubTab(intendedRoute.subTab)
+        setShowingOverview(false)
+      } else {
+        setActivePage('today')
+        setTasksSubTab('active')
+        setShowingOverview(false)
+        syncBrowserUrl('/today')
       }
       setCurrentUser(result.user)
       setAuthForm({ username: '', password: '', email: '' })
@@ -434,8 +551,36 @@ function App() {
       await api.logout().catch(() => {})
     } finally {
       clearSensitiveState('Signed out successfully.')
+      setShowingOverview(false)
+      setPublicView('auth')
       setAuthMode('login')
+      syncBrowserUrl('/', true)
     }
+  }
+
+  const handleProfilePictureSave = async (imageData) => {
+    setBusy('avatar')
+    setError('')
+    try {
+      const updatedUser = await api.updateProfilePicture(imageData)
+      setCurrentUser(updatedUser)
+      setStatusMessage('Profile picture updated.')
+      return updatedUser
+    } catch (actionError) {
+      setError(actionError.message || 'Could not save profile picture.')
+      setStatusMessage('That action could not be completed.')
+      throw actionError
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const handleProfilePictureRemove = async () => {
+    await runAction('avatar', async () => {
+      const updatedUser = await api.deleteProfilePicture()
+      setCurrentUser(updatedUser)
+      setStatusMessage('Profile picture removed.')
+    })
   }
 
   const runAction = async (key, action) => {
@@ -1207,11 +1352,49 @@ function App() {
   }
 
   if (!currentUser) {
+    if (publicView === 'home') {
+      return (
+        <HomePage
+          theme={theme}
+          onToggleTheme={handleToggleTheme}
+          motionReduced={motionReduced}
+          onToggleMotion={handleToggleMotion}
+          isAuthenticated={false}
+          onEnterWorkspace={() => {
+            setShowingOverview(false)
+            setPublicView('auth')
+          }}
+        />
+      )
+    }
+
     return (
-      <div className="auth-shell">
-        <div className="auth-card">
+      <div className="auth-shell poster-grid-bg">
+        <CursorAuraLayer motionReduced={motionReduced} />
+        <div className="auth-card editorial-auth-card">
+          <div className="auth-top-utility">
+            <button
+              type="button"
+              className="link-button auth-overview-back"
+              onClick={() => {
+                setPublicView('home')
+                setShowingOverview(true)
+                syncBrowserUrl('/')
+              }}
+            >
+              ← Editorial Overview
+            </button>
+            <button
+              type="button"
+              className="editorial-icon-btn"
+              onClick={handleToggleTheme}
+              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            >
+              {theme === 'dark' ? '☀' : '☾'}
+            </button>
+          </div>
           <div className="auth-brand">
-            <span className="brand-mark">D</span>
+            <img src={dayplanLogo} alt="" className="brand-logo-img" width="30" height="30" />
             <span className="brand-text">DayPlan<span className="brand-period">.</span></span>
           </div>
 
@@ -1325,37 +1508,81 @@ function App() {
     )
   }
 
+  if (showingOverview) {
+    return (
+      <HomePage
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
+        motionReduced={motionReduced}
+        onToggleMotion={handleToggleMotion}
+        isAuthenticated={true}
+        onEnterWorkspace={() => {
+          setActivePage('today')
+          setTasksSubTab('active')
+          setShowingOverview(false)
+          syncBrowserUrl('/today')
+        }}
+      />
+    )
+  }
+
   return (
-    <div className="app-shell-layout">
-      <Sidebar
+    <div className="app-shell-layout poster-grid-bg">
+      <CursorAuraLayer motionReduced={motionReduced} />
+      <NavigationWheel
         activePage={activePage}
-        setActivePage={setActivePage}
-        currentUser={currentUser}
-        mobileOpen={mobileSidebarOpen}
-        setMobileOpen={setMobileSidebarOpen}
+        onSelectPage={navigateToPage}
+        motionReduced={motionReduced}
       />
       <div className="app-main-content">
         <Header
           activePage={activePage}
           activeDate={activeDate}
           activeIsToday={activeIsToday}
-          onOpenMobileNav={() => setMobileSidebarOpen(true)}
-          mobileSidebarOpen={mobileSidebarOpen}
           statusMessage={statusMessage}
           error={error}
           theme={theme}
+          themePreference={themePreference}
+          setThemePreference={setThemePreference}
           onToggleTheme={handleToggleTheme}
+          motionReduced={motionReduced}
+          onToggleMotion={handleToggleMotion}
+          suppressTitleHeading={activePage === 'today'}
+          onNewTask={() => {
+            setTasksSubTab('active')
+            setActivePage('tasks')
+            setShowingOverview(false)
+            syncBrowserUrl('/tasks')
+          }}
+          onOpenOverview={() => {
+            setShowingOverview(true)
+            setPublicView('home')
+            syncBrowserUrl('/')
+          }}
+          onNavigate={navigateToPage}
+          currentUser={currentUser}
+          onLogout={handleLogout}
         />
         <main className="page-content-area">
+          {activePage !== 'today' && (
+            <div className="workspace-editorial-accent-bar" aria-hidden="true">
+              <span className="editorial-grid-tag">EDI REFLOW · WORKSPACE</span>
+              <WorkspaceAccentSVG />
+            </div>
+          )}
           {activePage === 'today' && (
             <TodayPage
               todayIso={pageDate}
               scheduleData={scheduleData}
               tasks={tasks}
               readinessData={readinessData}
+              biologicalState={biologicalState}
+              settings={settings}
+              currentUser={currentUser}
               deadlineWarnings={deadlineWarnings}
               onToggleTaskCompletion={handleToggleTaskCompletion}
-              onNavigate={setActivePage}
+              onQuickEnergySet={handleEnergySet}
+              onNavigate={navigateToPage}
               busy={busy}
               error={error}
             />
@@ -1410,17 +1637,14 @@ function App() {
               handleToggleTaskCompletion={handleToggleTaskCompletion}
               handleOpenEdit={handleOpenEdit}
               handleTaskDelete={handleTaskDelete}
+              history={taskHistory}
+              historyLoading={historyLoading}
+              todayIso={pageDate}
+              onNavigate={navigateToPage}
+              activeSubTab={tasksSubTab}
+              onSubTabChange={handleTasksSubTabChange}
               busy={busy}
               error={error}
-            />
-          )}
-          {activePage === 'history' && (
-            <HistoryPage
-              history={taskHistory}
-              loading={historyLoading}
-              error={error}
-              onNavigate={setActivePage}
-              todayIso={pageDate}
             />
           )}
           {activePage === 'availability' && (
@@ -1470,7 +1694,7 @@ function App() {
               handleEnergySet={handleEnergySet}
               handleReadinessSubmit={handleReadinessSubmit}
               energyForHour={energyForHour}
-              onNavigate={setActivePage}
+              onNavigate={navigateToPage}
               busy={busy}
               error={error}
               statusMessage={statusMessage}
@@ -1499,7 +1723,6 @@ function App() {
               statusMessage={statusMessage}
             />
           )}
-          {activePage === 'help' && <HelpPage />}
           {activePage === 'settings' && (
             <SettingsPage
               themePreference={themePreference}
@@ -1515,6 +1738,8 @@ function App() {
               handleWearableClear={handleWearableClear}
               biologicalState={biologicalState}
               currentUser={currentUser}
+              onSaveProfilePicture={handleProfilePictureSave}
+              onRemoveProfilePicture={handleProfilePictureRemove}
               onLogout={handleLogout}
               busy={busy}
               error={error}

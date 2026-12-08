@@ -280,6 +280,11 @@ const api = {
     return data
   },
   getMe: () => request('/auth/me'),
+  updateProfilePicture: (imageData) => request('/auth/profile-picture', {
+    method: 'PUT',
+    body: JSON.stringify({ image_data: imageData }),
+  }),
+  deleteProfilePicture: () => request('/auth/profile-picture', { method: 'DELETE' }),
   getHealth: () => request('/health'),
 }
 

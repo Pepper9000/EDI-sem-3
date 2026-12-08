@@ -44,9 +44,6 @@ export function InsightsPage({
           </div>
           <span className="subtle-pill">{totalActiveTasks} active tasks in queue</span>
         </div>
-        <p className="panel-desc">
-          Comparison of available working minutes versus scheduled focus tasks across your active 7-day planning horizon.
-        </p>
 
         <div className="horizon-bars-grid">
           {horizonDays.map((day) => {
@@ -143,9 +140,6 @@ export function InsightsPage({
           <section className="panel compatibility-panel">
             <span className="eyebrow">COGNITIVE MATCH</span>
             <h2>Energy Compatibility Correlation</h2>
-            <p className="panel-desc">
-              How completion rates differ when difficult tasks align with your high-energy circadian peaks versus off-peak hours.
-            </p>
 
             <div className="compat-cards-grid">
               <div className="compat-card matched-card">
@@ -217,9 +211,12 @@ export function InsightsPage({
           <section className="panel ml-status-panel">
             <span className="eyebrow">ADAPTIVE SCHEDULER</span>
             <h2>ML Optimization Model</h2>
-            <p className="panel-desc">
-              DayPlan fits a scikit-learn logistic regression pipeline (with StandardScaler) on recorded task feedback and evaluates generalization with Leave-One-Out Cross-Validation (LOOCV).
-            </p>
+            <details className="editorial-disclosure" style={{ marginBottom: '12px' }}>
+              <summary>Model methodology</summary>
+              <p className="panel-desc" style={{ marginTop: '6px', marginBottom: 0 }}>
+                DayPlan fits a scikit-learn logistic regression pipeline (with StandardScaler) on recorded task feedback and evaluates generalization with Leave-One-Out Cross-Validation (LOOCV).
+              </p>
+            </details>
 
             <div className="ml-status-box">
               <div className="ml-status-row">

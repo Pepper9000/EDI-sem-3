@@ -30,9 +30,12 @@ export function FeedbackPage({
               </div>
               <span className="subtle-pill">10-15 sec</span>
             </div>
-            <p className="panel-desc">
-              Log how a scheduled task went. The ML scheduler uses these signals to adapt task durations and ideal energy windows for future recommendations.
-            </p>
+            <details className="editorial-disclosure" style={{ marginBottom: '12px' }}>
+              <summary>How signals are used</summary>
+              <p className="panel-desc" style={{ marginTop: '6px', marginBottom: 0 }}>
+                Outcome logs train your personalized scheduler to calibrate task duration and energy fit.
+              </p>
+            </details>
 
             <form className="feedback-form" onSubmit={handleFeedbackSubmit}>
               <label className="field-label">
@@ -102,7 +105,7 @@ export function FeedbackPage({
 
               <div className="feedback-footer" style={{ marginTop: '16px' }}>
                 <span className="feedback-count-note">
-                  {feedback.length ? `${feedback.length} check-in(s) stored in your personal database` : 'Stored securely per account.'}
+                  {feedback.length ? `${feedback.length} logged` : ''}
                 </span>
                 <button
                   type="submit"
@@ -129,9 +132,6 @@ export function FeedbackPage({
             {feedback.length === 0 ? (
               <div className="empty-state-card">
                 <p>No feedback outcomes recorded yet.</p>
-                <span className="subtext">
-                  Complete tasks and log your outcomes on the left to train your personalized scheduler.
-                </span>
               </div>
             ) : (
               <div className="feedback-history-list">

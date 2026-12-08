@@ -22,20 +22,21 @@ EDI sem 3/
 │   ├── ml/personalization.py        # StandardScaler + LogisticRegression + LOOCV evaluation
 │   ├── models/schemas.py            # Pydantic v2 request/response contracts
 │   ├── routes/                      # auth, availability, energy, feedback, readiness, settings, tasks
-│   ├── services/                    # auth, db, insights, limiter, readiness, recurrence, scheduler, state
-│   ├── tests/                       # Isolated pytest feature/regression modules (7 files)
+│   ├── services/                    # auth, db, insights, limiter, profile_pictures, readiness, recurrence, scheduler, state
+│   ├── tests/                       # Isolated pytest feature/regression modules (8 files)
 │   ├── test_api.py                  # Core API & scheduler pytest suite
 │   ├── requirements.txt             # Production Python dependencies
 │   └── requirements-dev.txt         # Dev/test dependencies (pytest, httpx)
 ├── frontend/
-│   ├── index.html                   # Pre-paint theme resolver & SPA mount
+│   ├── index.html                   # Pre-paint theme & motion resolver + favicons
 │   ├── src/
 │   │   ├── App.jsx                  # Root auth, dashboard hydration, modals, routing
-│   │   ├── components/              # Header, Sidebar, ModalDialog, RecurrenceFields, 10 workspace pages
+│   │   ├── components/              # Header, NavigationWheel, ModalDialog, RecurrenceFields, editorial/, pages/
 │   │   ├── services/                # REST API client & client-side insights helper
-│   │   ├── utils/                   # deadlineWarnings, helpers, mlInsights, theme, wearable
-│   │   └── index.css                # Light/dark tokens, responsive layout, calendar & modal styles
-│   ├── e2e/                         # Isolated Playwright E2E specs (5 files) + global setup
+│   │   ├── utils/                   # deadlineWarnings, helpers, mlInsights, navigation, profilePicture, theme, wearable
+│   │   ├── styles/editorial.css     # Editorial V2/V3 design system, hover highlights, cursor aura & ambient motion
+│   │   └── index.css                # Base light/dark tokens, responsive layout, calendar & modal styles
+│   ├── e2e/                         # Isolated Playwright E2E specs (7 files) + global setup
 │   ├── playwright.config.js         # Dedicated-port ephemeral DB Playwright runner
 │   ├── vitest.config.js             # Vitest + jsdom React Testing Library config
 │   └── package.json                 # Node scripts & frontend dependencies
@@ -49,8 +50,9 @@ EDI sem 3/
 
 ## Implemented Features
 
-1. **Multi-User Authentication & Tenant Isolation**
+1. **Multi-User Authentication, Tenant Isolation & Profile Pictures**
    - Registration, login, and logout (`POST /auth/register`, `/auth/login`, `/auth/refresh`, `/auth/logout`, `GET /auth/me`) with Argon2id password hashing, 12-character minimum passwords, HS256 JWT access/refresh tokens, server-side `token_version` revocation, and `slowapi` rate limiting.
+   - Authenticated profile picture management (`PUT /auth/profile-picture`, `DELETE /auth/profile-picture`) with JPEG/PNG/WebP validation (`<= 2 MB`, binary header & dimension verification), square centered avatar cropping, initial-avatar fallback, and strict `user_id` isolation stored in SQLite (never inside JWTs).
    - Strict `user_id` isolation across tasks, availability, time blocks, settings, readiness check-ins, wearable snapshots, and feedback.
 2. **Task Queue, Notes, History & Recurring Series**
    - Full CRUD + in-place task editing (`PUT /tasks/{id}` with HTTP 409 manual-placement conflict protection), 500-character task notes, completion toggling (`PATCH /tasks/{id}/completion`), and 30-day completion history (`HistoryPage`).
@@ -191,7 +193,7 @@ npm.cmd run test:all
 4. **Previously Reported `IndexSizeError` (Unreproduced):** The historical Feedback page `Range.setEnd` `IndexSizeError` could not be reproduced across M08.1 or M11.4 investigation, text-selection rerender tests, and Playwright E2E runs; no speculative workaround was added. Unstable reversed-list keys and missing `created_at` persistence were fixed cleanly.
 5. **Minor Remaining Technical Debt:**
    - `.calendar-task-block` and `.unscheduled-card` in `CalendarPage.jsx` keep `role="button"` card wrappers around nested `Move…` / `Move to…` buttons (keyboard events are guarded to prevent bubbling, though splitting them into sibling triggers remains cleaner).
-   - Component-level Vitest suites cover 8 core/page components (`Header`, `Sidebar`, `ModalDialog`, `RecurrenceFields`, `TasksPage`, `CalendarPage`, `ReadinessPage`, `FeedbackPage`, `SettingsPage`), while remaining pages (`TodayPage`, `AvailabilityPage`, `InsightsPage`, `HistoryPage`, `HelpPage`, `App`) rely on Playwright E2E coverage.
+   - Component-level Vitest suites cover 11 component/page modules (`Header`, `NavigationWheel`, `ModalDialog`, `RecurrenceFields`, `HomePage`, `TodayPage`, `TasksPage`, `CalendarPage`, `ReadinessPage`, `FeedbackPage`, `SettingsPage`), while remaining containers (`AvailabilityPage`, `InsightsPage`, `App`) rely on Playwright E2E coverage.
    - `recharts` in `frontend/package.json` and endpoints `/availability/weekly/preview` and `/readiness/history` are not currently wired in the active UI.
 
 ---

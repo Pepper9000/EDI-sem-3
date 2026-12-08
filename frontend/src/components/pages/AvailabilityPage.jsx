@@ -186,10 +186,7 @@ export function AvailabilityPage({
       <section className="unified-time-header">
         <div className="time-header-titles">
           <span className="eyebrow">TIME MANAGEMENT</span>
-          <h2 style={{ margin: '4px 0 2px' }}>Working Hours & Busy Commitments</h2>
-          <p className="heading-copy" style={{ margin: 0 }}>
-            Configure when tasks should be scheduled and protect time for external meetings.
-          </p>
+          <h2 style={{ margin: '4px 0 2px' }}>Working Hours &amp; Busy Commitments</h2>
         </div>
 
         <div className="time-header-actions">
@@ -411,10 +408,6 @@ export function AvailabilityPage({
               </button>
             </div>
 
-            <p className="panel-desc">
-              Hours DayPlan is permitted to place tasks. Tasks will never be scheduled outside these windows.
-            </p>
-
             {availability.length === 0 ? (
               <div className="empty-state-card">
                 <p>No availability windows configured yet.</p>
@@ -488,9 +481,12 @@ export function AvailabilityPage({
               </div>
             </div>
 
-            <p className="panel-desc">
-              External meetings or commitments. For recurring series, choosing <strong>This Day</strong> creates a date exception for that single occurrence without deleting future weeks.
-            </p>
+            <details className="editorial-disclosure" style={{ marginBottom: '12px' }}>
+              <summary>Recurring exceptions</summary>
+              <p className="panel-desc" style={{ marginTop: '6px', marginBottom: 0 }}>
+                For recurring series, <strong>This Day</strong> removes only that date while keeping future weeks active; <strong>Series</strong> deletes the rule.
+              </p>
+            </details>
 
             {activeBusyBlocks.length === 0 ? (
               <div className="empty-state-card">
@@ -563,9 +559,6 @@ export function AvailabilityPage({
             </div>
             <span className="subtle-pill">Active Window</span>
           </div>
-          <p className="panel-desc">
-            All working availability, busy blocks, and recurring exceptions apply across your rolling seven-day scheduling horizon.
-          </p>
           <div className="horizon-scope-card">
             <div className="horizon-scope-dates">
               <span className="horizon-calendar-icon"><CalendarIcon size={22} /></span>

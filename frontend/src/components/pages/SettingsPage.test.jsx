@@ -16,10 +16,13 @@ function SettingsHarness({
   settings = baseSettings,
   wearableData = null,
   biologicalState = null,
+  profilePicture = null,
   onThemeChange = vi.fn(),
   onSettingsSubmit = vi.fn((e) => e.preventDefault()),
   onWearableSubmit = vi.fn((e) => e.preventDefault()),
   onWearableClear = vi.fn(),
+  onSaveProfilePicture = vi.fn().mockResolvedValue(undefined),
+  onRemoveProfilePicture = vi.fn().mockResolvedValue(undefined),
   onLogout = vi.fn(),
   busy = '',
   error = '',
@@ -47,7 +50,9 @@ function SettingsHarness({
       handleWearableSubmit={onWearableSubmit}
       handleWearableClear={onWearableClear}
       biologicalState={biologicalState}
-      currentUser={{ username: 'sam' }}
+      currentUser={{ username: 'sam', profile_picture: profilePicture }}
+      onSaveProfilePicture={onSaveProfilePicture}
+      onRemoveProfilePicture={onRemoveProfilePicture}
       onLogout={onLogout}
       busy={busy}
       error={error}
@@ -137,5 +142,51 @@ describe('SettingsPage', () => {
 
     await user.click(screen.getByRole('button', { name: 'Clear snapshot' }))
     expect(onWearableClear).toHaveBeenCalledTimes(1)
+  })
+
+  it('supports uploading, previewing, saving, replacing, rejecting invalid files, and removing profile picture', async () => {
+    const user = userEvent.setup({ applyAccept: false })
+    const onSaveProfilePicture = vi.fn().mockResolvedValue(undefined)
+    const onRemoveProfilePicture = vi.fn().mockResolvedValue(undefined)
+
+    const { rerender } = render(
+      <SettingsHarness
+        onSaveProfilePicture={onSaveProfilePicture}
+        onRemoveProfilePicture={onRemoveProfilePicture}
+      />,
+    )
+
+    const fileInput = screen.getByLabelText('Choose profile picture file')
+    expect(screen.getByRole('button', { name: 'Upload picture' })).toBeInTheDocument()
+
+    // Invalid format rejected cleanly
+    const svgFile = new File(['<svg></svg>'], 'avatar.svg', { type: 'image/svg+xml' })
+    await user.upload(fileInput, svgFile)
+    expect(await screen.findByRole('alert')).toHaveTextContent(/JPEG, PNG, or WebP/i)
+    expect(screen.queryByRole('button', { name: 'Save picture' })).not.toBeInTheDocument()
+
+    // Valid PNG shows preview and saves
+    const pngFile = new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], 'avatar.png', {
+      type: 'image/png',
+    })
+    await user.upload(fileInput, pngFile)
+    expect(await screen.findByAltText('Selected profile picture preview')).toBeInTheDocument()
+    const saveBtn = screen.getByRole('button', { name: 'Save picture' })
+    await user.click(saveBtn)
+    expect(onSaveProfilePicture).toHaveBeenCalledTimes(1)
+    expect(onSaveProfilePicture.mock.calls[0][0]).toMatch(/^data:image\/png;base64,/)
+
+    // When saved picture exists, shows Replace and Remove buttons
+    rerender(
+      <SettingsHarness
+        profilePicture="data:image/png;base64,AQIDBA=="
+        onSaveProfilePicture={onSaveProfilePicture}
+        onRemoveProfilePicture={onRemoveProfilePicture}
+      />,
+    )
+    expect(screen.getByAltText('sam profile picture')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Replace picture' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Remove picture' }))
+    expect(onRemoveProfilePicture).toHaveBeenCalledTimes(1)
   })
 })

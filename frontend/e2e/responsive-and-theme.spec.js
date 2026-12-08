@@ -5,19 +5,18 @@ import {
   localDateOffset,
   navigateToTab,
   seedIsolatedUser,
-  waitForDashboardReady,
+  waitForWorkspaceReady,
 } from './helpers/testEnv.js'
 
-const ALL_TABS = [
+const ALL_PAGES = [
   { label: 'Today', heading: "Today's Briefing" },
   { label: 'Calendar', heading: '7-Day Calendar' },
-  { label: 'Tasks', heading: 'Tasks & Queue' },
-  { label: 'History', heading: 'Completion History' },
-  { label: 'Time & Availability', heading: 'Time & Availability' },
+  { label: 'Tasks', heading: 'Tasks & History' },
+  { label: 'History', heading: 'Tasks & History' },
+  { label: 'Availability', heading: 'Time & Availability' },
   { label: 'Readiness', heading: 'Daily Readiness' },
   { label: 'Insights', heading: 'Productivity Insights' },
   { label: 'Feedback', heading: 'Task Feedback' },
-  { label: 'Help & Guide', heading: 'Help & User Guide' },
   { label: 'Settings', heading: 'Settings' },
 ]
 
@@ -61,7 +60,6 @@ async function assertNoHorizontalOverflow(page, contextLabel) {
   const metrics = await page.evaluate(() => ({
     innerWidth: window.innerWidth,
     docScrollWidth: document.documentElement.scrollWidth,
-    bodyScrollWidth: document.body.scrollWidth,
   }))
   expect(
     metrics.docScrollWidth,
@@ -109,10 +107,13 @@ async function assertTextContrast(page, selector, minRatio, label) {
   ).toBeGreaterThanOrEqual(minRatio)
 }
 
-test.describe('M11.3 Responsive, Theme & Accessibility Regression', () => {
-  test('renders auth screen and all 10 workspace pages without overflow at 1440x900 desktop', async ({ page }) => {
+test.describe('Responsive, Theme & Accessibility Regression', () => {
+  test('renders editorial homepage, auth screen, and all workspace pages without overflow at 1440x900 desktop', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto('/')
+    await expect(page.getByRole('heading', { name: 'DAY PLAN', level: 1 })).toBeVisible()
+    await assertNoHorizontalOverflow(page, 'Editorial Homepage (1440x900)')
+    await page.getByRole('button', { name: 'Enter Workspace' }).click()
     await expect(page.getByRole('heading', { name: 'Sign in to DayPlan' })).toBeVisible()
     await assertNoHorizontalOverflow(page, 'Auth Sign-in (1440x900)')
     await page.getByRole('button', { name: 'Create one' }).click()
@@ -122,7 +123,7 @@ test.describe('M11.3 Responsive, Theme & Accessibility Regression', () => {
     await seedRichWorkspace(user.accessToken)
     await authenticatePage(page, user)
 
-    for (const tab of ALL_TABS) {
+    for (const tab of ALL_PAGES) {
       await navigateToTab(page, tab.label)
       await expect(page.getByRole('heading', { name: tab.heading, level: 1 })).toBeVisible()
       await assertNoHorizontalOverflow(page, `${tab.label} (1440x900)`)
@@ -138,9 +139,31 @@ test.describe('M11.3 Responsive, Theme & Accessibility Regression', () => {
     expect(calendarFits).toBe(true)
   })
 
-  test('renders auth screen, mobile drawer, all 10 pages, and modals safely at 375x812 mobile', async ({ page }) => {
+  test('renders homepage, auth, navigation wheel, and workspace cleanly at 768x1024 tablet', async ({ page }) => {
+    await page.setViewportSize({ width: 768, height: 1024 })
+    await page.goto('/')
+    await expect(page.getByRole('heading', { name: 'DAY PLAN', level: 1 })).toBeVisible()
+    await assertNoHorizontalOverflow(page, 'Editorial Homepage (768x1024)')
+    await page.getByRole('button', { name: 'Enter Workspace' }).click()
+    await expect(page.getByRole('heading', { name: 'Sign in to DayPlan' })).toBeVisible()
+    await assertNoHorizontalOverflow(page, 'Auth Sign-in (768x1024)')
+
+    const user = seedIsolatedUser({ prefix: 'tab_resp' })
+    await seedRichWorkspace(user.accessToken)
+    await authenticatePage(page, user)
+    await assertNoHorizontalOverflow(page, 'Today Briefing (768x1024)')
+
+    await navigateToTab(page, 'Calendar')
+    await expect(page.getByRole('heading', { name: '7-Day Calendar', level: 1 })).toBeVisible()
+    await assertNoHorizontalOverflow(page, 'Calendar (768x1024)')
+  })
+
+  test('renders editorial homepage, auth screen, navigation wheel, all workspace pages, and modals safely at 375x812 mobile', async ({ page }) => {
     await page.setViewportSize({ width: 375, height: 812 })
     await page.goto('/')
+    await expect(page.getByRole('heading', { name: 'DAY PLAN', level: 1 })).toBeVisible()
+    await assertNoHorizontalOverflow(page, 'Editorial Homepage (375x812)')
+    await page.getByRole('button', { name: 'Enter Workspace' }).click()
     await expect(page.getByRole('heading', { name: 'Sign in to DayPlan' })).toBeVisible()
     await assertNoHorizontalOverflow(page, 'Auth Sign-in (375x812)')
 
@@ -148,28 +171,32 @@ test.describe('M11.3 Responsive, Theme & Accessibility Regression', () => {
     await seedRichWorkspace(user.accessToken)
     await authenticatePage(page, user)
 
-    const menuBtn = page.getByRole('button', { name: 'Open navigation menu' })
-    await expect(menuBtn).toHaveAttribute('aria-expanded', 'false')
+    const wheelTrigger = page.getByRole('button', { name: /Open navigation wheel/i })
+    await expect(wheelTrigger).toHaveAttribute('aria-expanded', 'false')
 
-    for (const tab of ALL_TABS) {
-      await menuBtn.click()
-      const drawer = page.getByRole('dialog', { name: 'Main navigation' })
-      await expect(drawer).toBeVisible()
-      await expect(menuBtn).toHaveAttribute('aria-expanded', 'true')
-      await drawer.getByRole('button', { name: tab.label, exact: true }).click()
+    // Verify wheel bounds fit inside 375x812 mobile viewport
+    await wheelTrigger.click()
+    const wheelPanel = page.locator('#navigation-wheel-panel')
+    await expect(wheelPanel).toBeVisible()
+    const wheelBox = await wheelPanel.boundingBox()
+    expect(wheelBox.width).toBeLessThanOrEqual(375)
+    expect(wheelBox.height).toBeLessThanOrEqual(812)
+    await page.keyboard.press('Escape')
+    await expect(wheelPanel).toHaveAttribute('aria-hidden', 'true')
+
+    for (const tab of ALL_PAGES) {
+      await navigateToTab(page, tab.label)
       await expect(page.getByRole('heading', { name: tab.heading, level: 1 })).toBeVisible()
       await assertNoHorizontalOverflow(page, `${tab.label} (375x812)`)
     }
 
-    // Availability "Add Time" weekday presets + recurring busy rows must stay within 375px
-    await menuBtn.click()
-    await page.getByRole('dialog', { name: 'Main navigation' }).getByRole('button', { name: 'Time & Availability', exact: true }).click()
+    // Availability "Add Time" weekday presets + recurring busy rows stay within 375px
+    await navigateToTab(page, 'Availability')
     await page.getByRole('button', { name: '+ Add Time' }).click()
     await assertNoHorizontalOverflow(page, 'Availability Add Time open (375x812)')
 
     // Calendar scrolls internally rather than pushing viewport wider than 375px
-    await menuBtn.click()
-    await page.getByRole('dialog', { name: 'Main navigation' }).getByRole('button', { name: 'Calendar', exact: true }).click()
+    await navigateToTab(page, 'Calendar')
     await assertNoHorizontalOverflow(page, 'Calendar (375x812)')
     const calendarContained = await page.evaluate(() => {
       const wrap = document.querySelector('.calendar-scroll-wrapper')
@@ -199,16 +226,17 @@ test.describe('M11.3 Responsive, Theme & Accessibility Regression', () => {
     // Default Light mode contrast checks
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
     await assertTextContrast(page, '.header-title', 4.5, 'Header title (light)')
-    await assertTextContrast(page, '.sidebar-nav-item.active', 4.5, 'Active nav item (light)')
     await navigateToTab(page, 'Tasks')
     await assertTextContrast(page, '.button-primary', 4.5, 'Primary button (light)')
     await navigateToTab(page, 'Readiness')
     await assertTextContrast(page, '.energy-level-btn.selected', 4.5, 'Selected energy button (light)')
 
-    // Header toggle switches light -> dark and updates calendar/modal contrast
-    await page.getByRole('button', { name: 'Switch to dark mode' }).click()
+    // Kebab menu switches light -> dark and updates contrast
+    await page.getByRole('button', { name: 'Workspace settings menu' }).click()
+    await page.getByRole('menuitemradio', { name: 'Dark' }).click()
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
     expect(await page.evaluate(() => localStorage.getItem('dayplan_theme'))).toBe('dark')
+    await page.keyboard.press('Escape')
 
     // Pre-paint theme verification across reload (no light flash)
     await page.addInitScript(() => {
@@ -217,12 +245,11 @@ test.describe('M11.3 Responsive, Theme & Accessibility Regression', () => {
       }, { once: true })
     })
     await page.reload()
-    await waitForDashboardReady(page)
+    await waitForWorkspaceReady(page)
     expect(await page.evaluate(() => window.__initialDomTheme)).toBe('dark')
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
 
     await assertTextContrast(page, '.header-title', 4.5, 'Header title (dark)')
-    await assertTextContrast(page, '.sidebar-nav-item.active', 4.5, 'Active nav item (dark)')
     await navigateToTab(page, 'Tasks')
     await assertTextContrast(page, '.button-primary', 4.5, 'Primary button (dark)')
     await navigateToTab(page, 'Readiness')
@@ -257,7 +284,6 @@ test.describe('M11.3 Responsive, Theme & Accessibility Regression', () => {
     const moveDialog = page.getByRole('dialog', { name: /Move/i })
     await expect(moveDialog).toBeVisible()
 
-    // Verify Tab stays inside dialog
     for (let i = 0; i < 6; i += 1) {
       await page.keyboard.press('Tab')
       const activeInDialog = await page.evaluate(() => Boolean(document.activeElement?.closest('[role="dialog"]')))

@@ -70,9 +70,14 @@ export function seedIsolatedUser({
   return JSON.parse(output.trim())
 }
 
+export async function waitForWorkspaceReady(page) {
+  await page.locator('.page-header').waitFor()
+  await page.getByRole('status').filter({ hasText: 'Your seven-day plan is ready.' }).waitFor({ state: 'attached' })
+}
+
 export async function waitForDashboardReady(page) {
   await page.getByRole('heading', { name: "Today's Briefing" }).waitFor()
-  await page.getByRole('status').filter({ hasText: 'Your seven-day plan is ready.' }).waitFor()
+  await page.getByRole('status').filter({ hasText: 'Your seven-day plan is ready.' }).waitFor({ state: 'attached' })
 }
 
 export async function authenticatePage(page, session) {
@@ -84,13 +89,60 @@ export async function authenticatePage(page, session) {
     },
     [session.accessToken, session.refreshToken],
   )
-  await page.reload()
+  await page.goto('/today')
   await waitForDashboardReady(page)
 }
 
+const WHEEL_PAGE_MAP = {
+  Today: { code: '01', label: 'Today' },
+  Calendar: { code: '02', label: 'Calendar' },
+  Tasks: { code: '03', label: 'Tasks' },
+  Availability: { code: '04', label: 'Availability' },
+  'Time & Availability': { code: '04', label: 'Availability' },
+  Readiness: { code: '05', label: 'Readiness' },
+  Feedback: { code: '06', label: 'Feedback' },
+  Insights: { code: '07', label: 'Insights' },
+}
+
+export async function navigateViaWheel(page, label) {
+  const target = WHEEL_PAGE_MAP[label]
+  if (!target) {
+    throw new Error(`Unknown wheel destination: ${label}`)
+  }
+  const trigger = page.getByRole('button', { name: /Open navigation wheel/i })
+  await trigger.click()
+  const wheel = page.locator('#navigation-wheel-panel')
+  await wheel.waitFor({ state: 'visible' })
+
+  const openBtnName = `Open ${target.code} ${target.label}`
+  const openBtn = wheel.getByRole('button', { name: openBtnName })
+  if ((await openBtn.count()) === 0) {
+    await wheel.getByRole('button', { name: `Select ${target.code} ${target.label}` }).click()
+  }
+  await wheel.getByRole('button', { name: openBtnName }).click()
+}
+
 export async function navigateToTab(page, label) {
-  const sidebar = page.getByRole('complementary', { name: 'Main navigation' })
-  await sidebar.getByRole('button', { name: label, exact: true }).click()
+  if (label === 'Settings') {
+    await page.getByRole('button', { name: 'Workspace settings menu' }).click()
+    const menu = page.getByRole('menu', { name: 'Workspace settings menu' })
+    await menu.getByRole('menuitem', { name: /Settings/i }).click()
+    return
+  }
+
+  if (label === 'History') {
+    await navigateViaWheel(page, 'Tasks')
+    await page.getByRole('tab', { name: /History/i }).click()
+    return
+  }
+
+  await navigateViaWheel(page, label)
+  if (label === 'Tasks') {
+    const activeTab = page.getByRole('tab', { name: /Active Tasks/i })
+    if ((await activeTab.getAttribute('aria-selected')) !== 'true') {
+      await activeTab.click()
+    }
+  }
 }
 
 export async function apiRequestAs(accessToken, method, apiPath, body) {

@@ -5,7 +5,7 @@ import {
   localDateOffset,
   navigateToTab,
   seedIsolatedUser,
-  waitForDashboardReady,
+  waitForWorkspaceReady,
 } from './helpers/testEnv.js'
 
 function formatLocalDateTime(dt) {
@@ -54,10 +54,9 @@ test.describe('Readiness, Wearable Snapshots & Settings', () => {
     await snapshotSection.getByRole('button', { name: 'Save snapshot' }).click()
     await expect(snapshotSection.getByText('Snapshot saved')).toBeVisible()
 
-    // Reload and confirm persistence
+    // Reload on /settings and confirm persistence directly on route
     await page.reload()
-    await waitForDashboardReady(page)
-    await navigateToTab(page, 'Settings')
+    await waitForWorkspaceReady(page)
     await expect(snapshotSection.getByText('Snapshot saved')).toBeVisible()
     await expect(snapshotSection.getByLabel('Sleep hours (0–24)')).toHaveValue('7.5')
     await expect(snapshotSection.getByLabel('Steps')).toHaveValue('8500')
@@ -115,8 +114,7 @@ test.describe('Readiness, Wearable Snapshots & Settings', () => {
 
     await page.reload()
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
-    await waitForDashboardReady(page)
-    await navigateToTab(page, 'Settings')
+    await waitForWorkspaceReady(page)
     await expect(page.getByLabel('Planning cutoff')).toHaveValue('20:30')
     await expect(page.getByLabel('Continuous work (minutes)')).toHaveValue('75')
     await expect(page.getByLabel('Recovery break (minutes)')).toHaveValue('10')

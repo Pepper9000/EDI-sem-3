@@ -4,7 +4,7 @@ import {
   authenticatePage,
   navigateToTab,
   seedIsolatedUser,
-  waitForDashboardReady,
+  waitForWorkspaceReady,
 } from './helpers/testEnv.js'
 
 test.describe('Feedback & Insights Integration', () => {
@@ -93,7 +93,7 @@ test.describe('Feedback & Insights Integration', () => {
 
     // Reload and confirm persistence of timestamped outcomes
     await page.reload()
-    await waitForDashboardReady(page)
+    await waitForWorkspaceReady(page)
     await navigateToTab(page, 'Feedback')
     await expect(page.getByRole('heading', { name: 'Logged Outcomes (2)' })).toBeVisible()
     await expect(page.locator('.feedback-entry-card').first().locator('.entry-date')).toContainText('Recorded:')

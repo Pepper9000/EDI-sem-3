@@ -55,7 +55,7 @@ export function ReadinessPage({
       <div className="trust-banner">
         <span className="trust-icon">ℹ</span>
         <div className="trust-text">
-          <strong>Self-Reported &amp; Manual Snapshot Metrics:</strong> Readiness scores and circadian recommendations come from your manual energy ratings, sleep entries, and optional Manual Wearable Snapshots. Wearable energy is a heuristic estimate, not a clinically validated measurement, and DayPlan does not connect to smartwatches or external health platforms.
+          <strong>Self-Reported Metrics:</strong> Readiness and circadian placement use your energy, sleep, and optional Manual Wearable Snapshots. Wearable energy is a heuristic estimate, not a clinically validated measurement.
         </div>
       </div>
 
@@ -66,9 +66,6 @@ export function ReadinessPage({
           <section className="panel energy-checkin-panel">
             <span className="eyebrow">MOMENTARY STATE</span>
             <h2>Current Energy Rating</h2>
-            <p className="panel-desc">
-              How focused and alert do you feel right now? Tap a level to instantly adjust the adaptive schedule.
-            </p>
 
             <div className="energy-scale-container">
               {[1, 2, 3, 4, 5].map((level) => {
@@ -237,9 +234,12 @@ export function ReadinessPage({
               </div>
               <span className="subtle-pill">Current: {currentHour}:00</span>
             </div>
-            <p className="panel-desc">
-              Standard biological alertness rhythm throughout a 24-hour cycle. High difficulty tasks are placed during peak energy windows (09:00 - 12:00 and 14:00 - 17:00).
-            </p>
+            <details className="editorial-disclosure" style={{ marginBottom: '12px' }}>
+              <summary>Peak window guide</summary>
+              <p className="panel-desc" style={{ marginTop: '6px', marginBottom: 0 }}>
+                High-difficulty tasks prefer morning (09:00–12:00) and afternoon (14:00–17:00) peaks.
+              </p>
+            </details>
 
             <div className="circadian-chart-bars">
               {hoursArray.map((hour) => {
