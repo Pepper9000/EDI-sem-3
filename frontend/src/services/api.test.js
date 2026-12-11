@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import { test } from 'node:test'
 import { api, clearToken, getToken, getRefreshToken, setRefreshToken, clearRefreshToken, setOnAuthError, setToken } from './api.js'
 import { computeProductivityInsights, calculateReadiness } from './insights.js'
+import { GRID_START_HOUR, GRID_HOURS } from '../utils/helpers.js'
 
 const jsonResponse = (payload) => ({
   ok: true,
@@ -32,6 +33,36 @@ test('saves the selected end-of-day setting', async () => {
       end_of_day: '20:30',
       continuous_work_minutes: 75,
       recovery_break_minutes: 10,
+    }))
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('saves start_of_day alongside cutoff and uses 06:00 default calendar grid start', async () => {
+  assert.equal(GRID_START_HOUR, 6)
+  assert.equal(GRID_HOURS[0], 6)
+
+  const originalFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (...args) => {
+    calls.push(args)
+    return jsonResponse({ start_of_day: '06:30', end_of_day: '21:30' })
+  }
+
+  try {
+    const result = await api.updateSettings({
+      start_of_day: '06:30',
+      end_of_day: '21:30',
+      continuous_work_minutes: 90,
+      recovery_break_minutes: 15,
+    })
+    assert.equal(result.start_of_day, '06:30')
+    assert.equal(calls[0][1].body, JSON.stringify({
+      start_of_day: '06:30',
+      end_of_day: '21:30',
+      continuous_work_minutes: 90,
+      recovery_break_minutes: 15,
     }))
   } finally {
     globalThis.fetch = originalFetch
@@ -194,6 +225,23 @@ test('rescheduleTask sends POST to /tasks/:id/reschedule with date and start_tim
     assert.equal(calls[0][1].body, JSON.stringify({ date: '2026-10-19', start_time: '14:00' }))
     assert.equal(res.start_time, '14:00')
     assert.equal(res.end_time, '15:00')
+
+    await api.rescheduleTask(11, {
+      date: '2026-10-19',
+      start_time: '14:00',
+      move_scope: 'section',
+      section_index: 2,
+      source_date: '2026-10-18',
+      source_start_time: '10:45',
+    })
+    assert.deepEqual(JSON.parse(calls[1][1].body), {
+      date: '2026-10-19',
+      start_time: '14:00',
+      move_scope: 'section',
+      section_index: 2,
+      source_date: '2026-10-18',
+      source_start_time: '10:45',
+    })
   } finally {
     globalThis.fetch = originalFetch
   }
@@ -2731,4 +2779,76 @@ test('SettingsPage, ReadinessPage, and App wire Manual Wearable Snapshot honestl
   assert.match(readinessSource, /heuristic estimate, not a clinically validated measurement/)
   assert.match(wearableSource, /'Snapshot saved'/)
   assert.match(wearableSource, /'No snapshot'/)
+})
+
+test('Google Calendar OAuth and FreeBusy sync client methods use expected endpoints and App resets connection state on logout', async () => {
+  const originalFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push({ url, method: options.method || 'GET', body: options.body })
+    if (url.endsWith('/auth/google-calendar/authorize')) {
+      return jsonResponse({ authorization_url: 'https://accounts.google.com/o/oauth2/v2/auth?state=abc' })
+    }
+    if (url.endsWith('/auth/google-calendar/sync')) {
+      return jsonResponse({ configured: true, connected: true, synced: true, skipped: false, synced_intervals_count: 2 })
+    }
+    return jsonResponse({ configured: true, connected: false, google_email: null, scopes: [] })
+  }
+
+  try {
+    await api.getGoogleCalendarStatus()
+    const authRes = await api.startGoogleCalendarAuth('http://localhost:5173')
+    assert.match(authRes.authorization_url, /^https:\/\/accounts\.google\.com/)
+    const syncRes = await api.syncGoogleCalendar({ force: true })
+    assert.equal(syncRes.synced, true)
+    assert.equal(syncRes.synced_intervals_count, 2)
+    await api.disconnectGoogleCalendar()
+
+    assert.equal(calls.length, 4)
+    assert.ok(calls[0].url.endsWith('/auth/google-calendar/status'))
+    assert.equal(calls[0].method, 'GET')
+    assert.ok(calls[1].url.endsWith('/auth/google-calendar/authorize'))
+    assert.equal(calls[1].method, 'POST')
+    assert.deepEqual(JSON.parse(calls[1].body), { return_origin: 'http://localhost:5173' })
+    assert.ok(calls[2].url.endsWith('/auth/google-calendar/sync'))
+    assert.equal(calls[2].method, 'POST')
+    assert.deepEqual(JSON.parse(calls[2].body), { force: true })
+    assert.ok(calls[3].url.endsWith('/auth/google-calendar'))
+    assert.equal(calls[3].method, 'DELETE')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+
+  const appSource = fs.readFileSync(new URL('../App.jsx', import.meta.url), 'utf8')
+  assert.match(appSource, /setGoogleCalendarStatus\(null\)/)
+  assert.match(appSource, /10 \* 60 \* 1000/)
+  assert.match(appSource, /api\.syncGoogleCalendar\(/)
+})
+
+
+test('api.syncGoogleCalendar attaches HTTP status 404 on Not Found so App can surface route diagnostic message', async () => {
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => ({
+    ok: false,
+    status: 404,
+    headers: { get: () => 'application/json' },
+    json: async () => ({ detail: 'Not Found' }),
+  })
+
+  try {
+    let caught = null
+    try {
+      await api.syncGoogleCalendar({ force: true })
+    } catch (err) {
+      caught = err
+    }
+    assert.ok(caught)
+    assert.equal(caught.status, 404)
+    assert.equal(caught.message, 'Not Found')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+
+  const appSource = fs.readFileSync(new URL('../App.jsx', import.meta.url), 'utf8')
+  assert.match(appSource, /syncError\?\.status === 404/)
 })

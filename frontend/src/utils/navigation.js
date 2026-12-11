@@ -2,7 +2,7 @@ export const WHEEL_DESTINATIONS = [
   { id: 'today', code: '01', label: 'Today' },
   { id: 'calendar', code: '02', label: 'Calendar' },
   { id: 'tasks', code: '03', label: 'Tasks' },
-  { id: 'availability', code: '04', label: 'Availability' },
+  { id: 'availability', code: '04', label: 'Preferred Hours' },
   { id: 'readiness', code: '05', label: 'Readiness' },
   { id: 'feedback', code: '06', label: 'Feedback' },
   { id: 'insights', code: '07', label: 'Insights' },

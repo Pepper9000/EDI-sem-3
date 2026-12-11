@@ -13,7 +13,7 @@ const ALL_PAGES = [
   { label: 'Calendar', heading: '7-Day Calendar' },
   { label: 'Tasks', heading: 'Tasks & History' },
   { label: 'History', heading: 'Tasks & History' },
-  { label: 'Availability', heading: 'Time & Availability' },
+  { label: 'Availability', heading: 'Preferred Hours & Busy' },
   { label: 'Readiness', heading: 'Daily Readiness' },
   { label: 'Insights', heading: 'Productivity Insights' },
   { label: 'Feedback', heading: 'Task Feedback' },

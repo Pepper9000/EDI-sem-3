@@ -6,6 +6,7 @@ import { EMPTY_WEARABLE_DRAFT, wearableSnapshotToDraft } from '../../utils/weara
 import { SettingsPage } from './SettingsPage'
 
 const baseSettings = {
+  start_of_day: '06:00',
   end_of_day: '22:00',
   continuous_work_minutes: 90,
   recovery_break_minutes: 15,
@@ -17,12 +18,17 @@ function SettingsHarness({
   wearableData = null,
   biologicalState = null,
   profilePicture = null,
+  googleCalendarStatus = null,
+  googleCalendarNotice = null,
   onThemeChange = vi.fn(),
   onSettingsSubmit = vi.fn((e) => e.preventDefault()),
   onWearableSubmit = vi.fn((e) => e.preventDefault()),
   onWearableClear = vi.fn(),
   onSaveProfilePicture = vi.fn().mockResolvedValue(undefined),
   onRemoveProfilePicture = vi.fn().mockResolvedValue(undefined),
+  onConnectGoogleCalendar = vi.fn(),
+  onSyncGoogleCalendar = vi.fn(),
+  onDisconnectGoogleCalendar = vi.fn(),
   onLogout = vi.fn(),
   busy = '',
   error = '',
@@ -53,6 +59,11 @@ function SettingsHarness({
       currentUser={{ username: 'sam', profile_picture: profilePicture }}
       onSaveProfilePicture={onSaveProfilePicture}
       onRemoveProfilePicture={onRemoveProfilePicture}
+      googleCalendarStatus={googleCalendarStatus}
+      googleCalendarNotice={googleCalendarNotice}
+      onConnectGoogleCalendar={onConnectGoogleCalendar}
+      onSyncGoogleCalendar={onSyncGoogleCalendar}
+      onDisconnectGoogleCalendar={onDisconnectGoogleCalendar}
       onLogout={onLogout}
       busy={busy}
       error={error}
@@ -80,6 +91,12 @@ describe('SettingsPage', () => {
 
     const saveSettingsBtn = screen.getByRole('button', { name: 'Save scheduling settings' })
     expect(saveSettingsBtn).toBeDisabled()
+
+    const startInput = screen.getByLabelText('Start of day')
+    expect(startInput).toHaveValue('06:00')
+    await user.clear(startInput)
+    await user.type(startInput, '06:30')
+    expect(saveSettingsBtn).toBeEnabled()
 
     const workInput = screen.getByLabelText('Continuous work (minutes)')
     await user.clear(workInput)
@@ -188,5 +205,108 @@ describe('SettingsPage', () => {
     expect(screen.getByRole('button', { name: 'Replace picture' })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Remove picture' }))
     expect(onRemoveProfilePicture).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders Google Calendar disconnected, connected, sync-now, error, and loading states cleanly', async () => {
+    const user = userEvent.setup()
+    const onConnect = vi.fn()
+    const onSync = vi.fn()
+    const onDisconnect = vi.fn()
+
+    const { rerender } = render(
+      <SettingsHarness
+        googleCalendarStatus={{ configured: true, connected: false, google_email: null }}
+        googleCalendarNotice={{ type: 'error', text: 'The selected Google account email does not match your DayPlan account email.' }}
+        onConnectGoogleCalendar={onConnect}
+        onSyncGoogleCalendar={onSync}
+        onDisconnectGoogleCalendar={onDisconnect}
+      />,
+    )
+
+    const gcalRegion = screen.getByRole('region', { name: 'Google Calendar' })
+    expect(gcalRegion).toHaveTextContent('Not connected')
+    expect(screen.getByRole('alert')).toHaveTextContent(/does not match your DayPlan account email/i)
+    await user.click(screen.getByRole('button', { name: 'Connect Google Calendar' }))
+    expect(onConnect).toHaveBeenCalledTimes(1)
+
+    rerender(
+      <SettingsHarness
+        googleCalendarStatus={{
+          configured: true,
+          connected: true,
+          google_email: 'sam@example.com',
+          needs_reauth: false,
+          last_synced_at: '2026-12-08T12:00:00Z',
+          last_sync_status: 'ok',
+          busy_interval_count: 3,
+          imported_tasks_count: 4,
+        }}
+        googleCalendarNotice={{ type: 'success', text: 'Google Calendar connected cleanly.' }}
+        onConnectGoogleCalendar={onConnect}
+        onSyncGoogleCalendar={onSync}
+        onDisconnectGoogleCalendar={onDisconnect}
+      />,
+    )
+    expect(gcalRegion).toHaveTextContent('Connected')
+    expect(gcalRegion).toHaveTextContent('sam@example.com')
+    expect(gcalRegion).toHaveTextContent('3 busy slots')
+    expect(gcalRegion).toHaveTextContent('4 Google tasks')
+    expect(gcalRegion).toHaveTextContent(/Last synced:/i)
+    expect(screen.getByRole('status')).toHaveTextContent('Google Calendar connected cleanly.')
+
+    await user.click(screen.getByRole('button', { name: 'Sync Now' }))
+    expect(onSync).toHaveBeenCalledTimes(1)
+
+    await user.click(screen.getByRole('button', { name: 'Disconnect' }))
+    expect(onDisconnect).toHaveBeenCalledTimes(1)
+
+    rerender(
+      <SettingsHarness
+        googleCalendarStatus={{
+          configured: true,
+          connected: true,
+          google_email: 'sam@example.com',
+          needs_reauth: false,
+          last_sync_status: 'error',
+          last_sync_error: 'Could not reach Google Calendar FreeBusy service.',
+        }}
+        onConnectGoogleCalendar={onConnect}
+        onSyncGoogleCalendar={onSync}
+        onDisconnectGoogleCalendar={onDisconnect}
+        busy="google_calendar_sync"
+      />,
+    )
+    expect(screen.getByRole('alert')).toHaveTextContent(/FreeBusy service/i)
+    expect(screen.getByRole('button', { name: 'Syncing…' })).toBeDisabled()
+
+    rerender(
+      <SettingsHarness
+        googleCalendarStatus={{ configured: true, connected: true, google_email: 'sam@example.com', needs_reauth: true }}
+        onConnectGoogleCalendar={onConnect}
+        onSyncGoogleCalendar={onSync}
+        onDisconnectGoogleCalendar={onDisconnect}
+        busy="google_calendar"
+      />,
+    )
+    expect(gcalRegion).toHaveTextContent('Reconnect required')
+    expect(screen.getByRole('button', { name: 'Disconnecting…' })).toBeDisabled()
+
+    rerender(
+      <SettingsHarness
+        googleCalendarStatus={{
+          configured: true,
+          connected: true,
+          google_email: 'sam@example.com',
+          needs_reauth: true,
+          requires_scope_upgrade: true,
+        }}
+        onConnectGoogleCalendar={onConnect}
+        onSyncGoogleCalendar={onSync}
+        onDisconnectGoogleCalendar={onDisconnect}
+      />,
+    )
+    expect(gcalRegion).toHaveTextContent('Scope upgrade required')
+    expect(screen.queryByRole('button', { name: 'Sync Now' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Reconnect Google Calendar' })).toBeEnabled()
   })
 })

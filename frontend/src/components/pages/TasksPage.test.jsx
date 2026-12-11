@@ -98,6 +98,23 @@ describe('TasksPage', () => {
     expect(screen.getByRole('button', { name: '+ Add Task' })).toBeDisabled()
   })
 
+  it('keeps deadline input bounded to today and exposes every discrete slider value and task mode', async () => {
+    const user = userEvent.setup()
+    render(<TasksHarness />)
+
+    expect(screen.getByLabelText('Deadline (optional)')).toHaveAttribute('min', '2026-12-08')
+    const sliders = screen.getAllByRole('slider')
+    expect(sliders).toHaveLength(2)
+    expect(sliders[0]).toHaveAttribute('min', '1')
+    expect(sliders[0]).toHaveAttribute('max', '5')
+    expect(sliders[0]).toHaveAttribute('step', '1')
+    expect(sliders[1]).toHaveAttribute('step', '1')
+
+    const mode = screen.getByLabelText('Task style')
+    await user.selectOptions(mode, 'passive')
+    expect(mode).toHaveValue('passive')
+  })
+
   it('renders active and completed tasks, triggers edit/delete/completion/reopen callbacks, and toggles archive', async () => {
     const user = userEvent.setup()
     const onToggle = vi.fn()
@@ -210,5 +227,56 @@ describe('TasksPage', () => {
     // Return to Active Tasks -> draft is preserved
     await user.click(screen.getByRole('tab', { name: /Active Tasks/i }))
     expect(screen.getByLabelText('Task name')).toHaveValue('Unsaved Draft Task')
+  })
+
+  it('displays read-only Google Tasks with date-only due notice and disables edit, complete, reopen, and delete controls', () => {
+    const mixedTasks = [
+      {
+        id: 1,
+        name: 'Local Editable Task',
+        duration: 45,
+        difficulty: 3,
+        importance: 4,
+        completed: false,
+      },
+      {
+        id: -12,
+        name: 'Renew Driver License',
+        duration: 30,
+        difficulty: 3,
+        importance: 3,
+        deadline: '2026-12-12',
+        completed: false,
+        source: 'google_tasks',
+        read_only: true,
+        time_precision: 'date_only',
+      },
+      {
+        id: -13,
+        name: 'Booked Flight Ticket',
+        duration: 30,
+        difficulty: 3,
+        importance: 3,
+        completed: true,
+        completed_at: '2026-12-08T08:00:00Z',
+        source: 'google_tasks',
+        read_only: true,
+        time_precision: 'date_only',
+      },
+    ]
+
+    render(<TasksHarness tasks={mixedTasks} />)
+
+    const activeGoogleCheck = screen.getByLabelText('"Renew Driver License" imported from Google Tasks (read-only)')
+    expect(activeGoogleCheck).toBeDisabled()
+    expect(screen.getByText(/Date-only due · EDI schedules dynamically \(no Google time-of-day\)/i)).toBeInTheDocument()
+    // Only 1 Edit button & 1 Delete button exist (for Local Editable Task)
+    expect(screen.getAllByRole('button', { name: 'Edit' })).toHaveLength(1)
+    expect(screen.getAllByRole('button', { name: 'Delete' })).toHaveLength(1)
+    expect(screen.getAllByText('Google Task · Read-only').length).toBeGreaterThanOrEqual(1)
+
+    // Completed archive is expanded by default and Google completed task cannot be reopened or deleted
+    expect(screen.getByLabelText('"Booked Flight Ticket" imported from Google Tasks (read-only)')).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Reopen' })).not.toBeInTheDocument()
   })
 })

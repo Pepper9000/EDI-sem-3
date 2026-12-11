@@ -1655,6 +1655,15 @@
   letter-spacing: 0.06em;
 }
 
+.dropdown-email {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--secondary);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 .dropdown-section-label {
   padding: 6px 10px 2px;
   font-family: var(--font-mono);
@@ -2306,4 +2315,85 @@
     top: 16px;
     right: 18px;
   }
+}
+
+/* Google Calendar Events & Read-only Google Tasks Indicators */
+.task-title-with-source {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.google-source-badge,
+.google-date-only-badge,
+.placement-badge.google-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.35;
+}
+
+.google-source-badge,
+.placement-badge.google-badge {
+  background: rgba(200, 67, 33, 0.12);
+  color: var(--accent, #b53a1b);
+  border: 1px solid rgba(200, 67, 33, 0.28);
+}
+
+[data-theme="dark"] .google-source-badge,
+[data-theme="dark"] .placement-badge.google-badge {
+  background: rgba(229, 98, 63, 0.16);
+  color: #f39b84;
+  border-color: rgba(229, 98, 63, 0.36);
+}
+
+.google-date-only-badge {
+  background: rgba(120, 114, 104, 0.14);
+  color: var(--muted, #5c574f);
+  border: 1px solid rgba(120, 114, 104, 0.26);
+}
+
+[data-theme="dark"] .google-date-only-badge {
+  background: rgba(170, 164, 152, 0.14);
+  color: #ccc5b9;
+  border-color: rgba(170, 164, 152, 0.28);
+}
+
+.calendar-task-block.google-readonly-placement,
+.unscheduled-card.google-readonly-card {
+  cursor: pointer;
+  border-style: dashed;
+}
+
+.calendar-busy-block.google-busy-block {
+  border-left-width: 3px;
+}
+
+.edi-fallback-badge,
+.placement-badge.edi-fallback-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.35;
+  background: rgba(30, 107, 90, 0.14);
+  color: #175749;
+  border: 1px solid rgba(30, 107, 90, 0.34);
+}
+
+[data-theme="dark"] .edi-fallback-badge,
+[data-theme="dark"] .placement-badge.edi-fallback-badge {
+  background: rgba(143, 211, 194, 0.16);
+  color: #8fd3c2;
+  border-color: rgba(143, 211, 194, 0.34);
 }

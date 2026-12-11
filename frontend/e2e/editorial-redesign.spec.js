@@ -288,8 +288,9 @@ test.describe('Editorial Reflow V2 — Overview, Navigation Wheel, Tasks/History
     await wheelPanel.getByRole('button', { name: 'Open 02 Calendar' }).click()
     await expect(page.getByRole('heading', { name: '7-Day Calendar', level: 1 })).toBeVisible()
 
-    // 7. Upper-right Account menu & Log out
+    // 7. Upper-right Account menu displays user email & Log out
     await page.getByRole('button', { name: `Account menu for ${user.username}` }).click()
+    await expect(page.getByRole('menu', { name: 'Account menu' })).toContainText(`${user.username}@example.com`)
     await page.getByRole('menuitem', { name: 'Log out' }).click()
     await expect(page.getByRole('heading', { name: 'Sign in to DayPlan' })).toBeVisible()
   })

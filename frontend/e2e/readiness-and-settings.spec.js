@@ -102,6 +102,7 @@ test.describe('Readiness, Wearable Snapshots & Settings', () => {
     await navigateToTab(page, 'Settings')
 
     // Persist scheduling settings
+    await page.getByLabel('Start of day').fill('06:30')
     await page.getByLabel('Planning cutoff').fill('20:30')
     await page.getByLabel('Continuous work (minutes)').fill('75')
     await page.getByLabel('Recovery break (minutes)').fill('10')
@@ -115,6 +116,7 @@ test.describe('Readiness, Wearable Snapshots & Settings', () => {
     await page.reload()
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
     await waitForWorkspaceReady(page)
+    await expect(page.getByLabel('Start of day')).toHaveValue('06:30')
     await expect(page.getByLabel('Planning cutoff')).toHaveValue('20:30')
     await expect(page.getByLabel('Continuous work (minutes)')).toHaveValue('75')
     await expect(page.getByLabel('Recovery break (minutes)')).toHaveValue('10')
@@ -138,5 +140,112 @@ test.describe('Readiness, Wearable Snapshots & Settings', () => {
     }))
     expect(tokens.access).toBeNull()
     expect(tokens.refresh).toBeNull()
+  })
+
+  test('renders Google Calendar Settings section, handles real callback error redirect, and toggles connected/disconnected states cleanly', async ({ page }) => {
+    const user = seedIsolatedUser({ prefix: 'gcal_ui' })
+    const userEmail = `${user.username}@example.com`
+    await authenticatePage(page, user)
+    await navigateToTab(page, 'Settings')
+
+    const gcalSection = page.getByRole('region', { name: 'Google Calendar' })
+    await expect(gcalSection.getByText('Not connected').first()).toBeVisible()
+    await expect(gcalSection.getByRole('button', { name: 'Connect Google Calendar' })).toBeVisible()
+
+    // Callback error query safely displays message in Settings without JWT in URL
+    await page.goto('/settings?google_calendar=error&reason=email_mismatch')
+    await waitForWorkspaceReady(page)
+    await expect(gcalSection.getByRole('alert')).toContainText(/does not match your DayPlan account email/i)
+    await expect(page).toHaveURL(/\/settings$/)
+
+    // Simulate connected state returned by status API + Sync Now + Disconnect action
+    let isConnected = true
+    let busyCount = 1
+    let tasksCount = 0
+    let lastSyncedAt = null
+    const fullScopes = [
+      'openid',
+      'https://www.googleapis.com/auth/userinfo.email',
+      'https://www.googleapis.com/auth/calendar.events.readonly',
+      'https://www.googleapis.com/auth/tasks.readonly',
+    ]
+    await page.route('**/auth/google-calendar/status', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          configured: true,
+          connected: isConnected,
+          google_email: isConnected ? userEmail : null,
+          scopes: isConnected ? fullScopes : [],
+          needs_reauth: false,
+          requires_scope_upgrade: false,
+          last_synced_at: lastSyncedAt,
+          last_sync_status: lastSyncedAt ? 'ok' : null,
+          last_sync_error: null,
+          busy_interval_count: isConnected ? busyCount : 0,
+          imported_tasks_count: isConnected ? tasksCount : 0,
+        }),
+      })
+    })
+    await page.route('**/auth/google-calendar/sync', async (route) => {
+      busyCount = 2
+      tasksCount = 3
+      lastSyncedAt = '2026-12-08T14:30:00Z'
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          configured: true,
+          connected: true,
+          google_email: userEmail,
+          scopes: fullScopes,
+          needs_reauth: false,
+          requires_scope_upgrade: false,
+          last_synced_at: lastSyncedAt,
+          last_sync_status: 'ok',
+          last_sync_error: null,
+          busy_interval_count: busyCount,
+          imported_tasks_count: tasksCount,
+          synced: true,
+          skipped: false,
+          synced_intervals_count: busyCount,
+          synced_tasks_count: tasksCount,
+        }),
+      })
+    })
+    await page.route('**/auth/google-calendar', async (route) => {
+      if (route.request().method() === 'DELETE') {
+        isConnected = false
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            configured: true,
+            connected: false,
+            google_email: null,
+            scopes: [],
+            needs_reauth: false,
+            requires_scope_upgrade: false,
+            busy_interval_count: 0,
+            imported_tasks_count: 0,
+          }),
+        })
+        return
+      }
+      await route.continue()
+    })
+
+    await page.goto('/settings?google_calendar=connected')
+    await waitForWorkspaceReady(page)
+    await expect(gcalSection.getByText(userEmail)).toBeVisible()
+    await expect(gcalSection.getByRole('status')).toContainText('Google Calendar connected cleanly.')
+
+    await gcalSection.getByRole('button', { name: 'Sync Now' }).click()
+    await expect(gcalSection.getByText(/2 busy slots.*3 Google tasks/i)).toBeVisible()
+    await expect(gcalSection.getByRole('status')).toContainText(/Synced 2 busy events and 3 Google tasks/i)
+
+    await gcalSection.getByRole('button', { name: 'Disconnect' }).click()
+    await expect(gcalSection.getByRole('button', { name: 'Connect Google Calendar' })).toBeVisible()
   })
 })

@@ -5,13 +5,118 @@ import { getTaskDeadlineDisplay } from '../../utils/deadlineWarnings'
 import {
   GRID_START_HOUR,
   GRID_END_HOUR,
-  GRID_HOURS,
   PIXELS_PER_MINUTE,
-  GRID_HEIGHT,
   timeToMinutes,
   minutesToTime,
   formatMinutes,
 } from '../../utils/helpers'
+
+const manualElapsedMinutes = (workMinutes, settings = {}) => {
+  const limit = Math.max(1, Number(settings.continuous_work_minutes) || 90)
+  const breakMinutes = Math.max(0, Number(settings.recovery_break_minutes) || 15)
+  const breaks = Math.max(0, Math.ceil(workMinutes / limit) - 1)
+  return workMinutes + breaks * breakMinutes
+}
+
+const buildMovePreviewSegments = (task, scope, date, startTime, settings, horizonDays) => {
+  if (!task) return []
+
+  const taskId = task.task_id || task.id
+  const startMinutes = timeToMinutes(startTime)
+  if (scope === 'section') {
+    const segments = horizonDays.flatMap((day) => day.schedule || [])
+      .filter((entry) => entry.type === 'task' && entry.task_id === taskId)
+      .filter((entry) => !(
+        entry.session_index === task.session_index
+        && entry.date === task.date
+        && entry.start_time === task.start_time
+      ))
+      .map((entry) => ({
+        date: entry.date,
+        start: entry.start_time,
+        end: entry.end_time,
+        duration: entry.duration,
+      }))
+
+    segments.push({
+      date,
+      start: startTime,
+      end: minutesToTime(startMinutes + (task.duration || 60)),
+      duration: task.duration || 60,
+    })
+    segments.sort((left, right) => left.date.localeCompare(right.date) || left.start.localeCompare(right.start))
+    const remainingDuration = Math.max(
+      0,
+      Number(task.total_duration || 0) - segments.reduce((total, segment) => total + segment.duration, 0),
+    )
+    return segments.map((segment, index) => ({
+      ...segment,
+      label: segments.length > 1 || remainingDuration > 0 ? `Part ${index + 1}` : 'Work',
+      remainingDuration,
+    }))
+  }
+
+  const total = Number(task.total_duration || task.duration || 60)
+  const workLimit = Math.max(1, Number(settings.continuous_work_minutes) || 90)
+  const breakDuration = Math.max(0, Number(settings.recovery_break_minutes) || 15)
+  const segments = []
+  let remaining = total
+  let cursor = startMinutes
+  let index = 1
+  while (remaining > 0) {
+    const workDuration = Math.min(remaining, workLimit)
+    segments.push({
+      label: total > workLimit ? `Part ${index}` : 'Work',
+      date,
+      start: minutesToTime(cursor),
+      end: minutesToTime(cursor + workDuration),
+      duration: workDuration,
+    })
+    cursor += workDuration
+    remaining -= workDuration
+    if (remaining > 0 && breakDuration > 0) {
+      segments.push({
+        label: 'Recovery break',
+        date,
+        start: minutesToTime(cursor),
+        end: minutesToTime(cursor + breakDuration),
+        duration: breakDuration,
+        isBreak: true,
+      })
+      cursor += breakDuration
+    }
+    index += 1
+  }
+  return segments
+}
+
+function MovePreview({ segments, scope, horizonDays }) {
+  return (
+    <section className="move-preview" aria-label="Move preview">
+      <strong>{scope === 'section' ? 'Resulting task segments' : 'Work and recovery preview'}</strong>
+      <ul>
+        {segments.map((segment, index) => {
+          const day = horizonDays.find((item) => item.date === segment.date)
+          const dayLabel = day?.is_today ? 'Today' : day?.short_date || segment.date
+          return (
+            <li key={`${segment.date}-${segment.start}-${index}`} className={segment.isBreak ? 'is-break' : ''}>
+              <span>{segment.label}</span>
+              <span>{dayLabel}, {segment.start}–{segment.end} ({segment.duration} mins)</span>
+            </li>
+          )
+        })}
+      </ul>
+      {scope === 'section' && (
+        <>
+          <p>Other scheduled parts stay in their current slots. Conflicts and recovery limits are checked before saving.</p>
+          {segments[0]?.remainingDuration > 0 && (
+            <p>{segments[0].remainingDuration} mins of task work remain unscheduled.</p>
+          )}
+        </>
+      )}
+    </section>
+  )
+}
 
 export function CalendarPage({
   horizonDays = [],
@@ -26,6 +131,7 @@ export function CalendarPage({
   rescheduleForm,
   setRescheduleForm,
   handleExplicitReschedule,
+  onUnlockTaskPlacement,
   handleToggleTaskCompletion,
   handleOpenEdit,
   draggedTask,
@@ -46,9 +152,26 @@ export function CalendarPage({
   busy,
   error,
   _statusMessage,
+  gridStartHour = GRID_START_HOUR,
+  gridEndHour = GRID_END_HOUR,
+  startOfDayMinutes,
+  startOfDayTop,
   cutoffMinutes,
   cutoffTop,
+  boundaryConflicts = [],
 }) {
+  const effectiveStartOfDayMinutes = startOfDayMinutes ?? timeToMinutes(settings.start_of_day || '06:00')
+  const activeGridStartHour = Math.min(gridStartHour, Math.floor(effectiveStartOfDayMinutes / 60))
+  const effectiveCutoffMinutes = cutoffMinutes ?? timeToMinutes(settings.end_of_day || '22:00')
+  const activeGridEndHour = Math.max(gridEndHour, Math.ceil(effectiveCutoffMinutes / 60))
+  const activeGridHeight = (activeGridEndHour - activeGridStartHour) * 60 * PIXELS_PER_MINUTE
+  const activeGridHours = Array.from(
+    { length: activeGridEndHour - activeGridStartHour + 1 },
+    (_, i) => activeGridStartHour + i,
+  )
+  const effectiveStartOfDayTop = startOfDayTop ?? (effectiveStartOfDayMinutes - activeGridStartHour * 60) * PIXELS_PER_MINUTE
+  const effectiveCutoffTop = cutoffTop ?? (effectiveCutoffMinutes - activeGridStartHour * 60) * PIXELS_PER_MINUTE
+
   const scrollWrapperRef = useRef(null)
 
   // Drag Prospective Preview state
@@ -56,6 +179,7 @@ export function CalendarPage({
 
   // Accessible Non-Drag "Move Task" state
   const [movingTask, setMovingTask] = useState(null)
+  const [moveScope, setMoveScope] = useState('task')
   const [moveForm, setMoveForm] = useState({ date: '', start_time: '09:00' })
   const [moveError, setMoveError] = useState('')
 
@@ -138,19 +262,21 @@ export function CalendarPage({
 
     const rect = e.currentTarget.getBoundingClientRect()
     const offsetY = Math.max(0, e.clientY - rect.top)
-    const minuteFrom7am = Math.min(GRID_HEIGHT, offsetY)
-    const rawMinutes = GRID_START_HOUR * 60 + minuteFrom7am
+    const minuteFromGridStart = Math.min(activeGridHeight, offsetY)
+    const rawMinutes = activeGridStartHour * 60 + minuteFromGridStart
     const snappedMinutes = Math.floor(rawMinutes / 15) * 15
-    const duration = draggedTask.duration || 60
-    const maxStart = GRID_END_HOUR * 60 - duration
-    const startMinutes = Math.max(GRID_START_HOUR * 60, Math.min(snappedMinutes, maxStart))
+    const duration = manualElapsedMinutes(draggedTask.total_duration || draggedTask.duration || 60, settings)
+    const maxStart = activeGridEndHour * 60 - duration
+    const startMinutes = Math.max(activeGridStartHour * 60, Math.min(snappedMinutes, maxStart))
     const endMinutes = startMinutes + duration
     const startTimeStr = minutesToTime(startMinutes)
     const endTimeStr = minutesToTime(endMinutes)
 
     // Conflict detection
     let conflict = ''
-    if (cutoffMinutes && endMinutes > cutoffMinutes) {
+    if (startMinutes < effectiveStartOfDayMinutes) {
+      conflict = `Before start of day (${settings.start_of_day || '06:00'})`
+    } else if (effectiveCutoffMinutes && endMinutes > effectiveCutoffMinutes) {
       conflict = `Exceeds cutoff (${settings.end_of_day || '22:00'})`
     } else {
       const dayBusy = timeBlocks.filter((b) => b.date === targetDate && b.type === 'busy')
@@ -190,6 +316,7 @@ export function CalendarPage({
     const taskDate = date || task.date || horizonDays[0]?.date || ''
     const taskTime = task.start_time || '09:00'
     setMovingTask(task)
+    setMoveScope('task')
     setMoveForm({
       date: taskDate,
       start_time: taskTime,
@@ -209,12 +336,21 @@ export function CalendarPage({
     const taskId = movingTask.task_id || movingTask.id
     const targetDate = moveForm.date
     const targetTime = moveForm.start_time
-    const duration = movingTask.duration || 60
+    const workDuration = moveScope === 'section'
+      ? (movingTask.duration || 60)
+      : (movingTask.total_duration || movingTask.duration || 60)
+    const duration = moveScope === 'section'
+      ? workDuration
+      : manualElapsedMinutes(workDuration, settings)
     const startMin = timeToMinutes(targetTime)
     const endMin = startMin + duration
 
-    // Validate cutoff
-    if (cutoffMinutes && endMin > cutoffMinutes) {
+    // Validate start-of-day and cutoff bounds
+    if (startMin < effectiveStartOfDayMinutes) {
+      setMoveError(`Cannot place task: starts at ${targetTime}, which is before your ${settings.start_of_day || '06:00'} start of day.`)
+      return
+    }
+    if (effectiveCutoffMinutes && endMin > effectiveCutoffMinutes) {
       setMoveError(`Cannot place task: ends at ${minutesToTime(endMin)}, which exceeds the ${settings.end_of_day} end-of-day cutoff.`)
       return
     }
@@ -233,13 +369,39 @@ export function CalendarPage({
 
     // Set form and pass explicit parameters so reschedule never reads stale React state
     setRescheduleForm({ date: targetDate, start_time: targetTime })
-    handleCloseMoveModal()
-    await handleExplicitReschedule(e, {
+    const result = await handleExplicitReschedule(e, {
       taskId,
       date: targetDate,
       start_time: targetTime,
+      ...(moveScope === 'section' ? {
+        move_scope: 'section',
+        section_index: movingTask.session_index,
+        source_date: movingTask.date,
+        source_start_time: movingTask.start_time,
+      } : {}),
     })
+    if (result?.success === false) {
+      setMoveError(result.error || 'The task could not be moved. Refresh the calendar and try again.')
+      return
+    }
+    handleCloseMoveModal()
   }
+
+  const movePreview = React.useMemo(
+    () => buildMovePreviewSegments(movingTask, moveScope, moveForm.date, moveForm.start_time, settings, horizonDays),
+    [horizonDays, moveForm.date, moveForm.start_time, moveScope, movingTask, settings],
+  )
+  const selectedTaskMovePreview = React.useMemo(
+    () => buildMovePreviewSegments(
+      selectedTaskDetails,
+      moveScope,
+      rescheduleForm.date,
+      rescheduleForm.start_time,
+      settings,
+      horizonDays,
+    ),
+    [horizonDays, moveScope, rescheduleForm.date, rescheduleForm.start_time, selectedTaskDetails, settings],
+  )
 
   // Compute displayed horizon taking viewOffset into account
   const displayedHorizon = React.useMemo(() => {
@@ -337,6 +499,21 @@ export function CalendarPage({
         </div>
       </section>
 
+      {boundaryConflicts.length > 0 ? (
+        <div className="editorial-banner banner-warning" role="status" style={{ marginBottom: '12px' }}>
+          <AlertIcon size={15} />
+          <div>
+            <strong>Boundary conflicts ({boundaryConflicts.length}):</strong>{' '}
+            {boundaryConflicts
+              .slice(0, 3)
+              .map((c) => `${c.task || c.task_name}: ${c.reason}`)
+              .join(', ')}
+            {boundaryConflicts.length > 3 ? ` +${boundaryConflicts.length - 3} more` : ''}
+            {' '}fall outside {settings.start_of_day || '06:00'}–{settings.end_of_day || '22:00'}. Adjust or move them cleanly.
+          </div>
+        </div>
+      ) : null}
+
       <div className="calendar-layout">
         {/* Main Contained Time-Grid with Sticky Headers */}
         <div className="calendar-grid-container">
@@ -359,9 +536,9 @@ export function CalendarPage({
               ))}
 
               {/* Sticky Vertical Time Axis */}
-              <div className="calendar-time-axis" style={{ height: `${GRID_HEIGHT}px` }}>
-                {GRID_HOURS.map((hour) => (
-                  <div key={hour} className="time-axis-label" style={{ top: `${(hour - GRID_START_HOUR) * 60 * PIXELS_PER_MINUTE}px` }}>
+              <div className="calendar-time-axis" style={{ height: `${activeGridHeight}px` }}>
+                {activeGridHours.map((hour) => (
+                  <div key={hour} className="time-axis-label" style={{ top: `${(hour - activeGridStartHour) * 60 * PIXELS_PER_MINUTE}px` }}>
                     <span>{String(hour).padStart(2, '0')}:00</span>
                   </div>
                 ))}
@@ -379,42 +556,49 @@ export function CalendarPage({
                   <div
                     key={`track-${day.date}`}
                     className={`calendar-day-track ${day.is_today ? 'track-today' : ''} ${isDragOver ? 'drag-over' : ''}`}
-                    style={{ height: `${GRID_HEIGHT}px` }}
+                    style={{ height: `${activeGridHeight}px` }}
                     onDragOver={(e) => onTrackDragOver(e, day.date)}
                     onDragLeave={onTrackDragLeave}
                     onDrop={(e) => onTrackDrop(e, day.date)}
                   >
                     {/* Hour horizontal grid lines */}
-                    {GRID_HOURS.map((hour) => (
+                    {activeGridHours.map((hour) => (
                       <div
                         key={hour}
                         className="calendar-hour-line"
-                        style={{ top: `${(hour - GRID_START_HOUR) * 60 * PIXELS_PER_MINUTE}px` }}
+                        style={{ top: `${(hour - activeGridStartHour) * 60 * PIXELS_PER_MINUTE}px` }}
                       />
                     ))}
 
+                    {/* Start of day line */}
+                    {effectiveStartOfDayTop >= 0 && effectiveStartOfDayTop <= activeGridHeight ? (
+                      <div className="calendar-start-line" style={{ top: `${effectiveStartOfDayTop}px` }}>
+                        <span className="start-tag">Start {settings.start_of_day || '06:00'}</span>
+                      </div>
+                    ) : null}
+
                     {/* Cutoff line */}
-                    {cutoffTop >= 0 && cutoffTop <= GRID_HEIGHT ? (
-                      <div className="calendar-cutoff-line" style={{ top: `${cutoffTop}px` }}>
+                    {effectiveCutoffTop >= 0 && effectiveCutoffTop <= activeGridHeight ? (
+                      <div className="calendar-cutoff-line" style={{ top: `${effectiveCutoffTop}px` }}>
                         <span className="cutoff-tag">Cutoff {settings.end_of_day}</span>
                       </div>
                     ) : null}
 
-                    {/* Availability windows */}
+                    {/* Preferred Hours windows */}
                     {dayAvail.map((win, idx) => {
-                      const sMin = timeToMinutes(win.start_time)
-                      const eMin = Math.min(timeToMinutes(win.end_time), cutoffMinutes)
+                      const sMin = Math.max(timeToMinutes(win.start_time), effectiveStartOfDayMinutes)
+                      const eMin = Math.min(timeToMinutes(win.end_time), effectiveCutoffMinutes)
                       if (eMin <= sMin) return null
-                      const top = (sMin - GRID_START_HOUR * 60) * PIXELS_PER_MINUTE
+                      const top = (sMin - activeGridStartHour * 60) * PIXELS_PER_MINUTE
                       const height = (eMin - sMin) * PIXELS_PER_MINUTE
                       return (
                         <div
                           key={`avail-${win.start_time}-${win.end_time}-${idx}`}
                           className="calendar-avail-block"
                           style={{ top: `${Math.max(0, top)}px`, height: `${Math.max(0, height)}px` }}
-                          title={`Available window: ${win.start_time} - ${win.end_time}`}
+                          title={`Preferred hours window: ${win.start_time} - ${win.end_time}`}
                         >
-                          <span className="avail-label">Available {win.start_time}–{win.end_time}</span>
+                          <span className="avail-label">Preferred {win.start_time}–{win.end_time}</span>
                         </div>
                       )
                     })}
@@ -426,16 +610,26 @@ export function CalendarPage({
                         const bStart = timeToMinutes(b.start_time)
                         const bEnd = timeToMinutes(b.end_time)
                         if (bEnd <= bStart) return null
-                        const top = (bStart - GRID_START_HOUR * 60) * PIXELS_PER_MINUTE
-                        const height = (bEnd - bStart) * PIXELS_PER_MINUTE
+                        const gridStartMin = activeGridStartHour * 60
+                        const gridEndMin = activeGridEndHour * 60
+                        const clampedStart = Math.max(gridStartMin, bStart)
+                        const clampedEnd = Math.min(gridEndMin, bEnd)
+                        if (clampedEnd <= clampedStart) return null
+                        const top = (clampedStart - gridStartMin) * PIXELS_PER_MINUTE
+                        const height = (clampedEnd - clampedStart) * PIXELS_PER_MINUTE
+                        const isGoogleBusy = b.source === 'google_calendar'
+                        const eventTitle = b.title ? String(b.title).trim() : ''
+                        const labelText = isGoogleBusy
+                          ? (eventTitle ? `Google · ${eventTitle} (${b.start_time}–${b.end_time})` : `Google Busy ${b.start_time}–${b.end_time}`)
+                          : `Busy ${b.start_time}–${b.end_time}`
                         return (
                           <div
-                            key={`cal-busy-${b.date}-${b.start_time}-${b.end_time}-${idx}`}
-                            className="calendar-busy-block"
-                            style={{ top: `${Math.max(0, top)}px`, height: `${Math.max(0, height)}px` }}
-                            title={`Busy Commitment: ${b.start_time}–${b.end_time}${b.recurring_rule_id ? ' (Recurring Rule)' : ''}`}
+                            key={`cal-busy-${b.source || 'manual'}-${b.date}-${b.start_time}-${b.end_time}-${idx}`}
+                            className={`calendar-busy-block${isGoogleBusy ? ' google-busy-block' : ''}`}
+                            style={{ top: `${top}px`, height: `${height}px` }}
+                            title={isGoogleBusy ? `${eventTitle || 'Google Calendar Busy'}: ${b.start_time}–${b.end_time} (Read-only)` : `Busy Commitment: ${b.start_time}–${b.end_time}${b.recurring_rule_id ? ' (Recurring Rule)' : ''}`}
                           >
-                            <span className="busy-label"><BanIcon size={12} /> Busy {b.start_time}–{b.end_time}</span>
+                            <span className="busy-label"><BanIcon size={12} /> {labelText}</span>
                           </div>
                         )
                       })
@@ -445,7 +639,7 @@ export function CalendarPage({
                     {dayBreaks.map((b, idx) => {
                       const bStart = timeToMinutes(b.start_time)
                       const bDur = b.duration || 15
-                      const top = (bStart - GRID_START_HOUR * 60) * PIXELS_PER_MINUTE
+                      const top = (bStart - activeGridStartHour * 60) * PIXELS_PER_MINUTE
                       const height = bDur * PIXELS_PER_MINUTE
                       return (
                         <div
@@ -464,7 +658,7 @@ export function CalendarPage({
                       <div
                         className={`calendar-prospective-box ${dragPreview.isValid ? 'valid' : 'invalid'}`}
                         style={{
-                          top: `${Math.max(0, (dragPreview.startMinutes - GRID_START_HOUR * 60) * PIXELS_PER_MINUTE)}px`,
+                          top: `${Math.max(0, (dragPreview.startMinutes - activeGridStartHour * 60) * PIXELS_PER_MINUTE)}px`,
                           height: `${Math.max(30, dragPreview.duration * PIXELS_PER_MINUTE)}px`,
                         }}
                       >
@@ -478,11 +672,13 @@ export function CalendarPage({
                     {dayTasks.map((task) => {
                       const tStart = task.start_minute != null ? task.start_minute : timeToMinutes(task.start_time)
                       const tDur = task.duration
-                      const top = (tStart - GRID_START_HOUR * 60) * PIXELS_PER_MINUTE
+                      const top = (tStart - activeGridStartHour * 60) * PIXELS_PER_MINUTE
                       const height = Math.max(34, tDur * PIXELS_PER_MINUTE)
                       const isCompact = tDur >= 45 && tDur <= 60
                       const isSelected = selectedTaskDetails?.task_id === task.task_id
-                      const isManual = Boolean(task.is_manual)
+                      const isGoogleReadOnly = Boolean(task.read_only || task.source === 'google_tasks')
+                      const isEdiFallback = Boolean(isGoogleReadOnly && (task.placement_source === 'edi_fallback' || task.is_edi_fallback))
+                      const isManual = !isGoogleReadOnly && Boolean(task.is_manual)
                       const isSplit = Boolean(task.split_session || (task.session_count && task.session_count > 1))
                       const partLabel = isSplit ? `Part ${task.session_index || 1}/${task.session_count || task.total_sessions || 2}` : ''
                       const { statusMeta } = getTaskDeadlineDisplay(task)
@@ -491,11 +687,11 @@ export function CalendarPage({
                       return (
                         <div
                           key={task.session_index != null ? `cal-task-${task.task_id}-${task.session_index}` : (task.task_id || task.task)}
-                          className={`calendar-task-block ${isCompact ? 'compact' : ''} ${isCompact && showCompactStatus ? 'compact-warning' : ''} ${isSelected ? 'selected' : ''} ${isManual ? 'manual-placement' : 'auto-placement'}`}
+                          className={`calendar-task-block ${isCompact ? 'compact' : ''} ${isCompact && showCompactStatus ? 'compact-warning' : ''} ${isSelected ? 'selected' : ''} ${isEdiFallback ? 'edi-fallback-placement google-readonly-placement' : isGoogleReadOnly ? 'google-readonly-placement' : isManual ? 'manual-placement' : 'auto-placement'}`}
                           style={{ top: `${Math.max(0, top)}px`, height: `${height}px` }}
-                          title={`${task.task} (${task.duration}m${task.total_duration && task.total_duration !== task.duration ? ` of ${task.total_duration}m total` : ''}) - ${isManual ? 'Manually placed' : 'Automatically scheduled'}`}
-                          draggable={!busy}
-                          onDragStart={(e) => handleDragStart(e, task, day.date)}
+                          title={`${task.task} (${task.duration}m${task.total_duration && task.total_duration !== task.duration ? ` of ${task.total_duration}m total` : ''}) - ${isEdiFallback ? 'EDI-assigned fallback slot for Google Task (not Google-assigned time)' : isGoogleReadOnly ? 'Fixed time imported from Google (read-only)' : isManual ? 'Manually placed' : 'Automatically scheduled'}`}
+                          draggable={!busy && !isGoogleReadOnly}
+                          onDragStart={isGoogleReadOnly ? undefined : (e) => handleDragStart(e, task, day.date)}
                           onDragEnd={() => {
                             setDragPreview(null)
                             handleDragEnd()
@@ -515,7 +711,11 @@ export function CalendarPage({
                           <div className="task-block-header">
                             <span className="task-block-time">{task.start_time}–{task.end_time}</span>
                             <div className="task-block-badges">
-                              {isManual ? (
+                              {isEdiFallback ? (
+                                <span className="placement-badge edi-fallback-badge" title="Scheduled locally by EDI fallback (Google Tasks API provides date-only due date)">EDI Fallback · Read-only</span>
+                              ) : isGoogleReadOnly ? (
+                                <span className="placement-badge google-badge" title="Fixed time imported from Google">Google Fixed · Read-only</span>
+                              ) : isManual ? (
                                 <span className="placement-badge manual-badge" title="Locked manual placement"><PinIcon size={11} /> Manual</span>
                               ) : (
                                 <span className="placement-badge auto-badge" title="Adaptive ML placement"><ZapIcon size={11} /> Auto</span>
@@ -534,25 +734,27 @@ export function CalendarPage({
                           )}
 
                           <div className="task-block-tags">
-                            {task.difficulty ? <span>Diff {task.difficulty}/5</span> : null}
+                            {!isGoogleReadOnly && task.difficulty ? <span>Diff {task.difficulty}/5</span> : null}
                             {task.deadline ? <span className="task-due-tag">Due {task.deadline}</span> : null}
                             {showCompactStatus ? (
                               <span className={`deadline-status-tag tone-${statusMeta.tone}`}>{statusMeta.label}</span>
                             ) : null}
                           </div>
 
-                          {/* Quick Accessible Move Action Button */}
-                          <button
-                            type="button"
-                            className="task-quick-move-btn"
-                            title="Move this task (accessible non-drag action)"
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              handleOpenMoveModal(task, day.date)
-                            }}
-                          >
-                            Move…
-                          </button>
+                          {/* Quick Accessible Move Action Button (local tasks only) */}
+                          {!isGoogleReadOnly && (
+                            <button
+                              type="button"
+                              className="task-quick-move-btn"
+                              title="Move this task (accessible non-drag action)"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                handleOpenMoveModal(task, day.date)
+                              }}
+                            >
+                              Move…
+                            </button>
+                          )}
                         </div>
                       )
                     })}
@@ -585,24 +787,57 @@ export function CalendarPage({
 
               {(() => {
                 const { statusMeta, slackText, remainingMinutes } = getTaskDeadlineDisplay(selectedTaskDetails)
+                const isGoogleSelected = Boolean(selectedTaskDetails.read_only || selectedTaskDetails.source === 'google_tasks')
+                const isEdiFallbackSelected = Boolean(isGoogleSelected && (selectedTaskDetails.placement_source === 'edi_fallback' || selectedTaskDetails.is_edi_fallback))
+                const hasExactTime = !isGoogleSelected || selectedTaskDetails.time_precision === 'fixed_time' || Boolean(selectedTaskDetails.start_time)
                 return (
                   <div className="details-grid">
+                    {hasExactTime ? (
+                      <div>
+                        <span>{isEdiFallbackSelected ? 'Estimated Duration' : 'Duration'}</span>
+                        <strong>
+                          {formatMinutes(selectedTaskDetails.duration)}
+                          {selectedTaskDetails.total_duration && selectedTaskDetails.total_duration !== selectedTaskDetails.duration
+                            ? ` (${formatMinutes(selectedTaskDetails.total_duration)} total)`
+                            : ''}
+                        </strong>
+                      </div>
+                    ) : null}
                     <div>
-                      <span>Duration</span>
+                      <span>{isGoogleSelected ? 'Source' : 'Placement'}</span>
                       <strong>
-                        {formatMinutes(selectedTaskDetails.duration)}
-                        {selectedTaskDetails.total_duration && selectedTaskDetails.total_duration !== selectedTaskDetails.duration
-                          ? ` (${formatMinutes(selectedTaskDetails.total_duration)} total)`
-                          : ''}
+                        {isGoogleSelected
+                          ? 'Google Tasks (Read-only)'
+                          : selectedTaskDetails.is_manual
+                            ? <><PinIcon size={13} /> Manual</>
+                            : <><ZapIcon size={13} /> Auto-placed</>}
                       </strong>
                     </div>
-                    <div><span>Placement</span><strong>{selectedTaskDetails.is_manual ? <><PinIcon size={13} /> Manual</> : <><ZapIcon size={13} /> Auto-placed</>}</strong></div>
-                    <div><span>Difficulty</span><strong>{selectedTaskDetails.difficulty}/5</strong></div>
-                    <div><span>Importance</span><strong>{selectedTaskDetails.importance}/5</strong></div>
+                    {isGoogleSelected ? (
+                      <div>
+                        <span>Scheduling</span>
+                        <strong>
+                          {isEdiFallbackSelected
+                            ? 'EDI-assigned fallback (not set in Google)'
+                            : selectedTaskDetails.time_precision === 'fixed_time'
+                              ? 'Google Fixed Time'
+                              : 'Unscheduled (Date-only)'}
+                        </strong>
+                      </div>
+                    ) : null}
+                    {!isGoogleSelected ? (
+                      <>
+                        <div><span>Difficulty</span><strong>{selectedTaskDetails.difficulty}/5</strong></div>
+                        <div><span>Importance</span><strong>{selectedTaskDetails.importance}/5</strong></div>
+                      </>
+                    ) : null}
                     <div><span>Scheduled Date</span><strong>{selectedTaskDetails.date || 'Unscheduled'}</strong></div>
                     <div><span>Scheduled Slot</span><strong>{selectedTaskDetails.start_time ? `${selectedTaskDetails.start_time}–${selectedTaskDetails.end_time}` : 'None'}</strong></div>
+                    {!isGoogleSelected && selectedTaskDetails.outside_preferred_hours ? (
+                      <div><span>Preference</span><strong>Outside preferred hours (waking schedule)</strong></div>
+                    ) : null}
                     {selectedTaskDetails.deadline ? (
-                      <div><span>Deadline</span><strong>{selectedTaskDetails.deadline}</strong></div>
+                      <div><span>{isGoogleSelected ? 'Due Date' : 'Deadline'}</span><strong>{selectedTaskDetails.deadline}</strong></div>
                     ) : null}
                     {statusMeta ? (
                       <div>
@@ -613,7 +848,7 @@ export function CalendarPage({
                         </strong>
                       </div>
                     ) : null}
-                    {remainingMinutes != null ? (
+                    {!isGoogleSelected && remainingMinutes != null ? (
                       <div>
                         <span>Unscheduled</span>
                         <strong>{formatMinutes(remainingMinutes)} remaining</strong>
@@ -625,13 +860,30 @@ export function CalendarPage({
 
               {selectedTaskDetails.explanation && (
                 <div className="details-explanation">
-                  <span className="explanation-heading">Why this time?</span>
+                  <span className="explanation-heading">
+                    {selectedTaskDetails.placement_source === 'edi_fallback' || selectedTaskDetails.is_edi_fallback
+                      ? 'Why this EDI fallback time?'
+                      : (selectedTaskDetails.read_only || selectedTaskDetails.source === 'google_tasks')
+                        ? 'Google Sync Note'
+                        : 'Why this time?'}
+                  </span>
                   <p className="explanation-text">{selectedTaskDetails.explanation}</p>
                 </div>
               )}
 
               {/* Task Completion Action with Split Confirmation */}
               {(() => {
+                const isGoogleSelected = Boolean(selectedTaskDetails.read_only || selectedTaskDetails.source === 'google_tasks')
+                const isEdiFallbackSelected = Boolean(isGoogleSelected && (selectedTaskDetails.placement_source === 'edi_fallback' || selectedTaskDetails.is_edi_fallback))
+                if (isGoogleSelected) {
+                  return (
+                    <div className="info-banner" style={{ marginBottom: '12px' }}>
+                      {isEdiFallbackSelected
+                        ? 'Imported from Google Tasks (read-only). Google Tasks API provides date-only due dates, so EDI assigned this local fallback slot dynamically from your availability (never written to Google Calendar).'
+                        : 'Imported from Google Tasks as read-only. Edit, complete, or reschedule this item in Google Tasks.'}
+                    </div>
+                  )
+                }
                 const rawId = selectedTaskDetails.task_id != null ? selectedTaskDetails.task_id : selectedTaskDetails.id
                 const rawTask = tasks.find((t) => t.id === rawId)
                 return rawTask ? (
@@ -656,41 +908,86 @@ export function CalendarPage({
                 ) : null
               })()}
 
-              {/* Explicit Reschedule Form */}
-              <form className="reschedule-form" onSubmit={handleExplicitReschedule}>
-                <span className="reschedule-form-title">Move / Reschedule Slot</span>
-                <label className="field-label">
-                  Target Date
-                  <select
-                    value={rescheduleForm.date}
-                    onChange={(e) => setRescheduleForm({ ...rescheduleForm, date: e.target.value })}
-                    required
+              {/* Explicit Reschedule Form (local tasks only) */}
+              {!(selectedTaskDetails.read_only || selectedTaskDetails.source === 'google_tasks') && (
+                <>
+                {selectedTaskDetails.is_manual && (
+                  <button
+                    type="button"
+                    className="button button-quiet button-wide"
+                    onClick={() => onUnlockTaskPlacement?.(selectedTaskDetails.task_id)}
+                    disabled={Boolean(busy)}
                   >
-                    {displayedHorizon.map((d) => (
-                      <option key={d.date} value={d.date}>
-                        {d.is_today ? 'Today' : d.day_name} ({d.short_date || d.date})
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="field-label">
-                  Start Time (15-min snap)
-                  <input
-                    type="time"
-                    step="900"
-                    value={rescheduleForm.start_time}
-                    onChange={(e) => setRescheduleForm({ ...rescheduleForm, start_time: e.target.value })}
-                    required
-                  />
-                </label>
-                <button
-                  className="button button-secondary button-wide"
-                  type="submit"
-                  disabled={Boolean(busy)}
+                    Unlock task for automatic scheduling
+                  </button>
+                )}
+                <form
+                  className="reschedule-form"
+                  onSubmit={(event) => handleExplicitReschedule(
+                    event,
+                    moveScope === 'section' ? {
+                      taskId: selectedTaskDetails.task_id ?? selectedTaskDetails.id,
+                      date: rescheduleForm.date,
+                      start_time: rescheduleForm.start_time,
+                      move_scope: 'section',
+                      section_index: selectedTaskDetails.session_index,
+                      source_date: selectedTaskDetails.date,
+                      source_start_time: selectedTaskDetails.start_time,
+                    } : null,
+                  )}
                 >
-                  {busy === 'reschedule' ? 'Updating slot…' : 'Move Task'}
-                </button>
-              </form>
+                  <span className="reschedule-form-title">Move / Reschedule Slot</span>
+                  {((selectedTaskDetails.session_count || 1) > 1
+                    || (selectedTaskDetails.total_duration || 0) > selectedTaskDetails.duration) && (
+                    <label className="field-label">
+                      Move
+                      <select value={moveScope} onChange={(event) => setMoveScope(event.target.value)}>
+                        <option value="task">Entire task</option>
+                        <option value="section">
+                          Only Part {selectedTaskDetails.display_session_index ?? selectedTaskDetails.session_index}
+                        </option>
+                      </select>
+                    </label>
+                  )}
+                  <label className="field-label">
+                    Target Date
+                    <select
+                      value={rescheduleForm.date}
+                      onChange={(e) => setRescheduleForm({ ...rescheduleForm, date: e.target.value })}
+                      required
+                    >
+                      {displayedHorizon.map((d) => (
+                        <option key={d.date} value={d.date}>
+                          {d.is_today ? 'Today' : d.day_name} ({d.short_date || d.date})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="field-label">
+                    Start Time (15-min snap)
+                    <input
+                      type="time"
+                      step="900"
+                      value={rescheduleForm.start_time}
+                      onChange={(e) => setRescheduleForm({ ...rescheduleForm, start_time: e.target.value })}
+                      required
+                    />
+                  </label>
+                  <MovePreview
+                    segments={selectedTaskMovePreview}
+                    scope={moveScope}
+                    horizonDays={displayedHorizon}
+                  />
+                  <button
+                    className="button button-secondary button-wide"
+                    type="submit"
+                    disabled={Boolean(busy)}
+                  >
+                    {busy === 'reschedule' ? 'Updating slot…' : 'Move Task'}
+                  </button>
+                </form>
+                </>
+              )}
             </div>
           ) : null}
 
@@ -760,15 +1057,17 @@ export function CalendarPage({
               {unscheduledTasksList.length ? (
                 unscheduledTasksList.map((item) => {
                   const isSelected = selectedTaskDetails?.task_id === item.task_id
+                  const isGoogleReadOnly = Boolean(item.read_only || item.source === 'google_tasks')
+                  const hasFixedTime = !isGoogleReadOnly || item.time_precision === 'fixed_time'
                   const { statusMeta, slackText, remainingMinutes } = getTaskDeadlineDisplay(item)
                   const unschedDuration = remainingMinutes ?? item.duration
                   const isPartial = Boolean(item.total_duration && unschedDuration < item.total_duration)
                   return (
                     <article
                       key={item.task_id || item.task}
-                      className={`unscheduled-card ${isSelected ? 'selected' : ''}`}
-                      draggable={!busy}
-                      onDragStart={(e) => handleDragStart(e, item, null)}
+                      className={`unscheduled-card ${isSelected ? 'selected' : ''} ${isGoogleReadOnly ? 'google-readonly-card' : ''}`}
+                      draggable={!busy && !isGoogleReadOnly}
+                      onDragStart={isGoogleReadOnly ? undefined : (e) => handleDragStart(e, item, null)}
                       onDragEnd={() => {
                         setDragPreview(null)
                         handleDragEnd()
@@ -787,13 +1086,24 @@ export function CalendarPage({
                     >
                       <div className="unscheduled-card-head">
                         <strong>{item.task}</strong>
-                        <span className="duration-tag">
-                          {isPartial ? `${formatMinutes(unschedDuration)} left` : formatMinutes(unschedDuration)}
-                        </span>
+                        {isGoogleReadOnly ? (
+                          <span className="google-source-badge">Google · Read-only</span>
+                        ) : (
+                          <span className="duration-tag">
+                            {isPartial ? `${formatMinutes(unschedDuration)} left` : formatMinutes(unschedDuration)}
+                          </span>
+                        )}
                       </div>
                       <div className="unscheduled-card-meta">
-                        <span>Diff {item.difficulty}/5</span>
-                        <span>Imp {item.importance}/5</span>
+                        {isGoogleReadOnly && item.time_precision === 'date_only' ? (
+                          <span className="google-date-only-badge">Date-only due</span>
+                        ) : null}
+                        {hasFixedTime ? (
+                          <>
+                            <span>Diff {item.difficulty}/5</span>
+                            <span>Imp {item.importance}/5</span>
+                          </>
+                        ) : null}
                         {item.deadline ? <span className="deadline-tag">Due {item.deadline}</span> : null}
                         {statusMeta ? (
                           <span className={`deadline-status-tag tone-${statusMeta.tone}`}>{statusMeta.label}</span>
@@ -801,18 +1111,20 @@ export function CalendarPage({
                         {slackText ? <span className="deadline-slack-inline">{slackText}</span> : null}
                       </div>
                       <p className="reason-text">{item.reason || 'No suitable slot found within horizon.'}</p>
-                      <div style={{ display: 'flex', gap: '6px', marginTop: '6px' }}>
-                        <button
-                          className="button button-xs button-quiet"
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            handleOpenMoveModal(item, null)
-                          }}
-                        >
-                          Move to…
-                        </button>
-                      </div>
+                      {!isGoogleReadOnly && (
+                        <div style={{ display: 'flex', gap: '6px', marginTop: '6px' }}>
+                          <button
+                            className="button button-xs button-quiet"
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              handleOpenMoveModal(item, null)
+                            }}
+                          >
+                            Move to…
+                          </button>
+                        </div>
+                      )}
                     </article>
                   )
                 })
@@ -852,12 +1164,30 @@ export function CalendarPage({
             </div>
 
             <p className="panel-desc">
-              Choose a calendar date and start time. The slot will snap to a 15-minute interval and lock as a manual placement.
+              Choose a calendar date and start time. A whole-task move preserves recovery breaks; a section move leaves the other sections in place.
             </p>
 
             {moveError && <div className="error-banner" role="alert" style={{ marginBottom: '12px' }}>{moveError}</div>}
 
             <form onSubmit={handleConfirmMove} className="form-stack">
+              {((movingTask.session_count || 1) > 1
+                || (movingTask.total_duration || 0) > movingTask.duration) && (
+                <label className="field-label">
+                  Move
+                  <select
+                    value={moveScope}
+                    onChange={(event) => {
+                      setMoveScope(event.target.value)
+                      setMoveError('')
+                    }}
+                  >
+                    <option value="task">Entire task ({movingTask.total_duration} mins)</option>
+                    <option value="section">
+                      Only Part {movingTask.display_session_index ?? movingTask.session_index} ({movingTask.duration} mins)
+                    </option>
+                  </select>
+                </label>
+              )}
               <label className="field-label">
                 Target Date
                 <select
@@ -895,10 +1225,16 @@ export function CalendarPage({
                   <input
                     type="text"
                     disabled
-                    value={`${movingTask.duration || 60} mins`}
+                    value={`${moveScope === 'section' ? movingTask.duration : (movingTask.total_duration || movingTask.duration) || 60} mins`}
                   />
                 </label>
               </div>
+
+              <MovePreview
+                segments={movePreview}
+                scope={moveScope}
+                horizonDays={displayedHorizon}
+              />
 
               <div className="modal-actions">
                 <button

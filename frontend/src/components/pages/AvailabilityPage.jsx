@@ -127,7 +127,7 @@ export function AvailabilityPage({
   // Live Summary Text Generation
   const generateSummaryText = () => {
     const isAvail = timeCategory === 'available'
-    const label = isAvail ? 'Available window' : 'Busy commitment'
+    const label = isAvail ? 'Preferred hours window' : 'Busy commitment'
     if (recurrenceType === 'weekly') {
       const daysCount = activeWeekdays.length
       if (daysCount === 0) return `Choose weekdays for recurring ${label.toLowerCase()}.`
@@ -174,7 +174,7 @@ export function AvailabilityPage({
     setIsAddingTime(false)
   }
 
-  const activeBusyBlocks = timeBlocks.filter((b) => b.type === 'busy')
+  const activeBusyBlocks = timeBlocks.filter((b) => b.type === 'busy' && b.source !== 'google_calendar')
 
   return (
     <div className="page-container availability-page">
@@ -185,8 +185,8 @@ export function AvailabilityPage({
       {/* Unified Action Header Bar */}
       <section className="unified-time-header">
         <div className="time-header-titles">
-          <span className="eyebrow">TIME MANAGEMENT</span>
-          <h2 style={{ margin: '4px 0 2px' }}>Working Hours &amp; Busy Commitments</h2>
+          <span className="eyebrow">PREFERENCES &amp; COMMITMENTS</span>
+          <h2 style={{ margin: '4px 0 2px' }}>Preferred Hours &amp; Busy Commitments</h2>
         </div>
 
         <div className="time-header-actions">
@@ -243,8 +243,8 @@ export function AvailabilityPage({
                 >
                   <span className="type-icon"><CheckIcon size={16} /></span>
                   <div className="type-meta">
-                    <strong>Available Working Window</strong>
-                    <span>Time DayPlan may place scheduled tasks</span>
+                    <strong>Preferred Hours Window</strong>
+                    <span>Soft preference — EDI favors these hours when feasible across your waking day</span>
                   </div>
                 </button>
                 <button
@@ -371,7 +371,7 @@ export function AvailabilityPage({
                 className={`button ${timeCategory === 'available' ? 'button-primary' : 'button-secondary'}`}
                 disabled={Boolean(busy)}
               >
-                {busy ? 'Saving…' : timeCategory === 'available' ? 'Save Available Window' : 'Save Busy Block'}
+                {busy ? 'Saving…' : timeCategory === 'available' ? 'Save Preferred Hours' : 'Save Busy Block'}
               </button>
               <button
                 type="button"
@@ -393,8 +393,8 @@ export function AvailabilityPage({
           <section className="panel working-availability-panel">
             <div className="panel-heading">
               <div>
-                <span className="eyebrow">OPEN SLOTS</span>
-                <h2>Available Windows ({availability.length})</h2>
+                <span className="eyebrow">SOFT PREFERENCES</span>
+                <h2>Preferred Hours ({availability.length})</h2>
               </div>
               <button
                 type="button"
@@ -410,7 +410,7 @@ export function AvailabilityPage({
 
             {availability.length === 0 ? (
               <div className="empty-state-card">
-                <p>No availability windows configured yet.</p>
+                <p>No preferred hours set. EDI schedules dynamically between Start of Day and Cutoff.</p>
                 <button
                   type="button"
                   className="button button-primary button-sm"
@@ -420,7 +420,7 @@ export function AvailabilityPage({
                   }}
                   style={{ marginTop: '8px' }}
                 >
-                  + Set Working Hours
+                  + Set Preferred Hours
                 </button>
               </div>
             ) : (

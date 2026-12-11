@@ -7,7 +7,7 @@ import pytest
 
 from main import app
 from models.schemas import Availability, DailyCheckIn, Task, TimeBlock
-from routes import availability as availability_routes, readiness as readiness_routes
+from routes import availability as availability_routes, readiness as readiness_routes, tasks as task_routes
 from services import auth, db, scheduler
 from services import state as state_module
 
@@ -44,6 +44,11 @@ def use_temp_sqlite_db(tmp_path, monkeypatch):
         "_local_now",
         lambda: datetime.combine(planning_date, time(8, 0)),
     )
+    monkeypatch.setattr(
+        task_routes,
+        "_local_now",
+        lambda: datetime.combine(planning_date, time(8, 0)),
+    )
     monkeypatch.setattr(availability_routes, "date", FrozenDate)
     monkeypatch.setattr(availability_routes, "datetime", FrozenDateTime)
     monkeypatch.setattr(readiness_routes, "dt_date", FrozenDate)
@@ -63,6 +68,29 @@ def use_temp_sqlite_db(tmp_path, monkeypatch):
         state_module.set_active_db_path(previous_db_path)
         auth.reset_jwt_secret_cache()
         limiter.reset()
+
+
+def _isolate_test_api_windows(
+    windows_by_date: dict[date, list[tuple[str, str]]],
+    horizon_days: int = 7,
+    day_start: str = "06:00",
+    day_end: str = "22:00",
+) -> None:
+    """Block waking hours outside the given windows in test_api.py so legacy capacity bounds hold under M12."""
+    planning_start = date.today()
+    for offset in range(horizon_days):
+        d = planning_start + timedelta(days=offset)
+        day_windows = sorted(windows_by_date.get(d, []))
+        for s_str, e_str in day_windows:
+            client.post("/availability", json={"date": d.isoformat(), "start_time": s_str, "end_time": e_str})
+        cursor = day_start
+        for s_str, e_str in day_windows:
+            if s_str > cursor:
+                db.add_time_block(TimeBlock(date=d, start_time=cursor, end_time=s_str, type="busy"), db_path=state_module.active_db_path)
+            if e_str > cursor:
+                cursor = e_str
+        if cursor < day_end:
+            db.add_time_block(TimeBlock(date=d, start_time=cursor, end_time=day_end, type="busy"), db_path=state_module.active_db_path)
 
 
 def test_energy_round_trip():
@@ -183,6 +211,7 @@ def test_schedule_uses_multiple_windows_and_respects_configured_cutoff():
 
     client.delete("/tasks")
     client.delete("/availability")
+    client.delete("/time-blocks")
     client.put("/settings", json={"end_of_day": "22:00"})
     client.post("/tasks", json={
         "name": "Late task",
@@ -191,11 +220,7 @@ def test_schedule_uses_multiple_windows_and_respects_configured_cutoff():
         "importance": 5,
         "deadline": today,
     })
-    client.post("/availability", json={
-        "date": today,
-        "start_time": "21:00",
-        "end_time": "23:00",
-    })
+    _isolate_test_api_windows({date.today(): [("21:00", "23:00")]}, horizon_days=1, day_end="23:00")
 
     cutoff_schedule = client.get("/schedule").json()
     assert not any(
@@ -209,6 +234,7 @@ def test_schedule_uses_multiple_windows_and_respects_configured_cutoff():
 def test_tasks_are_reported_unscheduled_when_no_availability_exists():
     client.delete("/tasks")
     client.delete("/availability")
+    client.delete("/time-blocks")
     client.post("/tasks", json={
         "name": "Needs a window",
         "difficulty": 2,
@@ -216,6 +242,17 @@ def test_tasks_are_reported_unscheduled_when_no_availability_exists():
         "importance": 3,
     })
 
+    # Under M12, zero availability windows still schedules cleanly inside waking hours (preferring weekdays if today is a weekend)
+    flex_schedule = client.get("/schedule").json()
+    assert flex_schedule["unscheduled_count"] == 0
+    assert any(
+        item.get("type") == "task" and item["task"] == "Needs a window"
+        for day in flex_schedule["days"]
+        for item in day["schedule"]
+    )
+
+    # Blocking all waking hours with busy intervals yields zero free capacity and unscheduled output
+    _isolate_test_api_windows({})
     schedule = client.get("/schedule").json()
     assert schedule["unscheduled_count"] == 1
     assert schedule["schedule"][0]["type"] == "unscheduled"
@@ -272,15 +309,9 @@ def test_three_hour_task_scheduled_across_today_and_tomorrow():
         "importance": 5,
     })
 
-    client.post("/availability", json={
-        "date": today.isoformat(),
-        "start_time": "09:00",
-        "end_time": "10:00",
-    })
-    client.post("/availability", json={
-        "date": tomorrow.isoformat(),
-        "start_time": "12:00",
-        "end_time": "16:00",
+    _isolate_test_api_windows({
+        today: [("09:00", "10:00")],
+        tomorrow: [("12:00", "16:00")],
     })
 
     response = client.get("/schedule")
@@ -335,15 +366,9 @@ def test_task_with_deadline_today_never_moved_to_tomorrow():
         "deadline": today.isoformat(),
     })
 
-    client.post("/availability", json={
-        "date": today.isoformat(),
-        "start_time": "09:00",
-        "end_time": "10:00",
-    })
-    client.post("/availability", json={
-        "date": tomorrow.isoformat(),
-        "start_time": "12:00",
-        "end_time": "16:00",
+    _isolate_test_api_windows({
+        today: [("09:00", "10:00")],
+        tomorrow: [("12:00", "16:00")],
     })
 
     response = client.get("/schedule")
@@ -494,6 +519,9 @@ def test_duplicate_or_overlapping_availability_windows_do_not_inflate_available_
     # Ensure get_availability has only unique windows
     avail_list = client.get("/availability").json()
     assert len(avail_list) == 2
+    # Isolate tomorrow to 12:00-18:00 so available_minutes measures the merged Preferred Hours span
+    db.add_time_block(TimeBlock(date=tomorrow, start_time="06:00", end_time="12:00", type="busy"), db_path=state_module.active_db_path)
+    db.add_time_block(TimeBlock(date=tomorrow, start_time="18:00", end_time="22:00", type="busy"), db_path=state_module.active_db_path)
 
     # Six hours of availability include three 15-minute recovery reservations.
     schedule_res = client.get(f"/schedule?date={tomorrow.isoformat()}")
@@ -518,7 +546,8 @@ def test_task_only_fitting_on_day_eight_remains_unscheduled_with_clear_explanati
         "importance": 5,
     })
 
-    # Only available on day eight
+    # Only available on day eight (days 0..6 are busy)
+    _isolate_test_api_windows({})
     client.post("/availability", json={
         "date": day_eight.isoformat(),
         "start_time": "12:00",
@@ -587,11 +616,7 @@ def test_selecting_date_shows_actual_schedule_and_statistics():
     })
 
     # Availability only on day 3
-    client.post("/availability", json={
-        "date": day_three.isoformat(),
-        "start_time": "10:00",
-        "end_time": "13:00",
-    })
+    _isolate_test_api_windows({day_three: [("10:00", "13:00")]})
 
     # Today's view
     today_res = client.get("/schedule")
@@ -1194,6 +1219,8 @@ def test_weekly_availability_overlapping_does_not_inflate_minutes():
 
     avail = client.get("/availability").json()
     assert len(avail) == 2
+    db.add_time_block(TimeBlock(date=today, start_time="06:00", end_time="10:00", type="busy"), db_path=state_module.active_db_path)
+    db.add_time_block(TimeBlock(date=today, start_time="13:00", end_time="22:00", type="busy"), db_path=state_module.active_db_path)
 
     # The 180-minute union includes one reserved 15-minute recovery break.
     sched = client.get(f"/schedule?date={today.isoformat()}").json()
@@ -1224,12 +1251,20 @@ def test_weekly_availability_survives_backend_reinitialization():
 def test_planner_and_calendar_reflect_same_availability():
     today = date.today()
     client.delete("/availability")
+    client.delete("/time-blocks")
 
     client.post("/availability/weekly", json={
         "weekdays": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"],
         "start_time": "09:00",
         "end_time": "12:00",
     })
+    for offset in range(7):
+        d = today + timedelta(days=offset)
+        if d.weekday() < 5:
+            db.add_time_block(TimeBlock(date=d, start_time="06:00", end_time="09:00", type="busy"), db_path=state_module.active_db_path)
+            db.add_time_block(TimeBlock(date=d, start_time="12:00", end_time="22:00", type="busy"), db_path=state_module.active_db_path)
+        else:
+            db.add_time_block(TimeBlock(date=d, start_time="06:00", end_time="22:00", type="busy"), db_path=state_module.active_db_path)
 
     sched = client.get("/schedule").json()
     all_avail = client.get("/availability").json()
@@ -1492,7 +1527,7 @@ def test_explanations_reflect_actual_factors_and_values():
     task_item = next(item for item in sched["schedule"] if item.get("type") == "task")
 
     expected_explanation = (
-        "Scheduled at 12:00 because this was the earliest feasible slot, "
+        "Scheduled at 12:00 inside your preferred hours, "
         "the task has high priority, and your reported energy level of 4/5 is compatible with its difficulty of 4/5."
     )
     assert task_item["explanation"] == expected_explanation
@@ -1700,12 +1735,9 @@ def test_delete_manually_placed_task_frees_slot():
     today = date.today()
     client.delete("/tasks")
     client.delete("/availability")
+    client.delete("/time-blocks")
 
-    client.post("/availability", json={
-        "date": today.isoformat(),
-        "start_time": "09:00",
-        "end_time": "10:00",
-    })
+    _isolate_test_api_windows({today: [("09:00", "10:00")]})
 
     # Task 1 takes the only 60m slot
     t1 = client.post("/tasks", json={
@@ -2325,17 +2357,14 @@ def test_readiness_aware_scheduling_high_vs_low():
     # 1. High readiness scenario: energy 5, sleep 8h, quality 5 (score 100)
     client.delete("/tasks")
     client.delete("/availability")
+    client.delete("/time-blocks")
     client.post("/readiness", json={
         "date": today.isoformat(),
         "energy": 5,
         "sleep_hours": 8.0,
         "sleep_quality": 5,
     })
-    client.post("/availability", json={
-        "date": today.isoformat(),
-        "start_time": "09:00",
-        "end_time": "10:00",
-    })
+    _isolate_test_api_windows({today: [("09:00", "10:00")]})
     # Add Demanding task and Light task (both fit 60m slot)
     client.post("/tasks", json={
         "name": "Demanding Task",
@@ -2359,17 +2388,14 @@ def test_readiness_aware_scheduling_high_vs_low():
     # 2. Low readiness scenario: energy 1, sleep 3h, quality 1 (score < 40)
     client.delete("/tasks")
     client.delete("/availability")
+    client.delete("/time-blocks")
     client.post("/readiness", json={
         "date": today.isoformat(),
         "energy": 1,
         "sleep_hours": 3.0,
         "sleep_quality": 1,
     })
-    client.post("/availability", json={
-        "date": today.isoformat(),
-        "start_time": "09:00",
-        "end_time": "10:00",
-    })
+    _isolate_test_api_windows({today: [("09:00", "10:00")]})
     client.post("/tasks", json={
         "name": "Demanding Task",
         "difficulty": 5,
@@ -2395,17 +2421,14 @@ def test_readiness_hard_constraints_precedence():
     # Low readiness
     client.delete("/tasks")
     client.delete("/availability")
+    client.delete("/time-blocks")
     client.post("/readiness", json={
         "date": today.isoformat(),
         "energy": 1,
         "sleep_hours": 3.0,
         "sleep_quality": 1,
     })
-    client.post("/availability", json={
-        "date": today.isoformat(),
-        "start_time": "09:00",
-        "end_time": "10:00",
-    })
+    _isolate_test_api_windows({today: [("09:00", "10:00")]})
     # Demanding task has an URGENT DEADLINE today
     client.post("/tasks", json={
         "name": "Urgent Demanding Task",
@@ -2680,12 +2703,10 @@ def test_update_task_persistence_after_sqlite_reload():
 def test_update_task_reflected_in_generated_schedule():
     client.delete("/tasks")
     client.delete("/availability")
-    today = date.today().isoformat()
-    client.post("/availability", json={
-        "date": today,
-        "start_time": "09:00",
-        "end_time": "12:00",
-    })
+    client.delete("/time-blocks")
+    today_date = date.today()
+    today = today_date.isoformat()
+    _isolate_test_api_windows({today_date: [("09:00", "12:00")]})
 
     create_res = client.post("/tasks", json={
         "name": "Small Task",
@@ -3179,9 +3200,10 @@ def test_completed_task_excluded_from_scheduled_and_unscheduled_entries():
 def test_completed_task_frees_slot_and_updates_capacity_statistics():
     client.delete("/tasks")
     client.delete("/availability")
-    today = date.today().isoformat()
+    client.delete("/time-blocks")
+    today = date.today()
     # 60 minutes window today
-    client.post("/availability", json={"date": today, "start_time": "10:00", "end_time": "11:00"})
+    _isolate_test_api_windows({today: [("10:00", "11:00")]})
 
     # Task 1 takes the full 60 min
     res1 = client.post("/tasks", json={"name": "Primary Task", "difficulty": 4, "duration": 60, "importance": 5})
@@ -3211,8 +3233,10 @@ def test_completed_task_frees_slot_and_updates_capacity_statistics():
 def test_manual_placement_cleanup_when_completing_task():
     client.delete("/tasks")
     client.delete("/availability")
-    today = date.today().isoformat()
-    client.post("/availability", json={"date": today, "start_time": "09:00", "end_time": "12:00"})
+    client.delete("/time-blocks")
+    today_date = date.today()
+    today = today_date.isoformat()
+    _isolate_test_api_windows({today_date: [("09:00", "12:00")]})
 
     create_res = client.post("/tasks", json={
         "name": "Manually Pinned Task",
@@ -3904,15 +3928,9 @@ def test_soft_weekday_preference_over_weekend():
     assert weekend_candidate is not None
 
     # Add equal availability to both days: 09:00 to 12:00
-    client.post("/availability", json={
-        "date": weekday_candidate.isoformat(),
-        "start_time": "09:00",
-        "end_time": "12:00"
-    })
-    client.post("/availability", json={
-        "date": weekend_candidate.isoformat(),
-        "start_time": "09:00",
-        "end_time": "12:00"
+    _isolate_test_api_windows({
+        weekday_candidate: [("09:00", "12:00")],
+        weekend_candidate: [("09:00", "12:00")],
     })
 
     # Task with deadline at the end of the horizon: 90 mins
@@ -3984,17 +4002,10 @@ def test_long_task_split_across_two_days():
     d1 = planning_start + timedelta(days=1)
     d2 = planning_start + timedelta(days=2)
 
-    # Day 1 has 90 mins (09:00 - 10:30)
-    client.post("/availability", json={
-        "date": d1.isoformat(),
-        "start_time": "09:00",
-        "end_time": "10:30"
-    })
-    # Day 2 has 180 mins (09:00 - 12:00)
-    client.post("/availability", json={
-        "date": d2.isoformat(),
-        "start_time": "09:00",
-        "end_time": "12:00"
+    # Day 1 has 90 mins (09:00 - 10:30), Day 2 has 180 mins (09:00 - 12:00)
+    _isolate_test_api_windows({
+        d1: [("09:00", "10:30")],
+        d2: [("09:00", "12:00")],
     })
 
     # 4-hour task (240 mins) - does not fit into Day 1 or Day 2 individually
@@ -4053,17 +4064,10 @@ def test_long_task_split_exact_90_today_and_150_tomorrow():
     today = date.today()
     tomorrow = today + timedelta(days=1)
 
-    # Today: 90 minutes of feasible capacity (09:00 to 10:30)
-    client.post("/availability", json={
-        "date": today.isoformat(),
-        "start_time": "09:00",
-        "end_time": "10:30"
-    })
-    # Tomorrow: one contiguous 240-minute window (09:00 to 13:00)
-    client.post("/availability", json={
-        "date": tomorrow.isoformat(),
-        "start_time": "09:00",
-        "end_time": "13:00"
+    # Today: 90 minutes (09:00-10:30); Tomorrow: 240 minutes (09:00-13:00)
+    _isolate_test_api_windows({
+        today: [("09:00", "10:30")],
+        tomorrow: [("09:00", "13:00")],
     })
 
     # Task duration: 240 minutes
@@ -4133,17 +4137,9 @@ def test_long_task_split_across_multiple_windows_on_same_day():
     target_date = date.today() + timedelta(days=1)
     target_str = target_date.isoformat()
 
-    # Window A: 09:00 to 10:30 (90 min)
-    client.post("/availability", json={
-        "date": target_str,
-        "start_time": "09:00",
-        "end_time": "10:30"
-    })
-    # Window B: 13:00 to 14:30 (90 min)
-    client.post("/availability", json={
-        "date": target_str,
-        "start_time": "13:00",
-        "end_time": "14:30"
+    # Window A: 09:00-10:30, Window B: 13:00-14:30
+    _isolate_test_api_windows({
+        target_date: [("09:00", "10:30"), ("13:00", "14:30")],
     })
 
     # Task needing 150 minutes - neither window can hold it alone
@@ -4178,12 +4174,15 @@ def test_long_task_insufficient_total_capacity_reports_remainder():
     client.delete("/availability")
     client.delete("/time-blocks")
 
-    d1 = (date.today() + timedelta(days=1)).isoformat()
-    d2 = (date.today() + timedelta(days=2)).isoformat()
+    d1_date = date.today() + timedelta(days=1)
+    d2_date = date.today() + timedelta(days=2)
+    d2 = d2_date.isoformat()
 
     # 90m on d1, 90m on d2 = 180m total capacity
-    client.post("/availability", json={"date": d1, "start_time": "09:00", "end_time": "10:30"})
-    client.post("/availability", json={"date": d2, "start_time": "09:00", "end_time": "10:30"})
+    _isolate_test_api_windows({
+        d1_date: [("09:00", "10:30")],
+        d2_date: [("09:00", "10:30")],
+    })
 
     # Task requiring 300 minutes
     client.post("/tasks", json={
@@ -4207,7 +4206,7 @@ def test_long_task_insufficient_total_capacity_reports_remainder():
     assert "Only 180 of 300m scheduled" in unscheduled[0]["reason"]
 
 
-def test_manual_placement_is_never_split():
+def test_manual_placement_retains_required_recovery_break():
     client.delete("/tasks")
     client.delete("/availability")
     client.delete("/time-blocks")
@@ -4233,15 +4232,29 @@ def test_manual_placement_is_never_split():
     })
     assert pin_res.status_code == 200
 
-    # Schedule should keep it as a single indivisible manual task
+    # Keep the manual placement fixed while splitting work around its required break.
     sched_res = client.get(f"/schedule?date={target_date}")
     assert sched_res.status_code == 200
-    tasks = [t for t in sched_res.json()["schedule"] if t.get("type") == "task"]
-    assert len(tasks) == 1
-    assert tasks[0]["task"] == "Fixed Pinned Task"
-    assert tasks[0]["is_manual"] is True
-    assert tasks[0]["duration"] == 120
-    assert tasks[0]["session_count"] == 1
+    schedule = sched_res.json()["schedule"]
+    tasks = [item for item in schedule if item.get("type") == "task"]
+    breaks = [item for item in schedule if item.get("type") == "break"]
+    assert [item["duration"] for item in tasks] == [90, 30]
+    assert [item["task"] for item in tasks] == [
+        "Fixed Pinned Task (Part 1)",
+        "Fixed Pinned Task (Part 2)",
+    ]
+    assert all(item["is_manual"] for item in tasks)
+    assert all(item["session_count"] == 2 for item in tasks)
+    assert [(item["start_time"], item["end_time"]) for item in tasks] == [
+        ("10:00", "11:30"),
+        ("11:45", "12:15"),
+    ]
+    assert len(breaks) == 1
+    assert (breaks[0]["start_time"], breaks[0]["end_time"], breaks[0]["duration"]) == (
+        "11:30",
+        "11:45",
+        15,
+    )
 
 
 def test_recurring_busy_block_single_occurrence_removal_and_persistence(tmp_path):

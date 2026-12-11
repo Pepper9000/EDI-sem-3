@@ -213,6 +213,7 @@ export function TasksPage({
                     Deadline (optional)
                     <input
                       type="date"
+                      min={todayIso}
                       value={taskForm.deadline}
                       onChange={(e) => setTaskForm({ ...taskForm, deadline: e.target.value })}
                       disabled={Boolean(busy)}
@@ -228,6 +229,7 @@ export function TasksPage({
                         type="range"
                         min="1"
                         max="5"
+                        step="1"
                         value={taskForm.difficulty}
                         onChange={(e) => setTaskForm({ ...taskForm, difficulty: Number(e.target.value) })}
                         disabled={Boolean(busy)}
@@ -242,6 +244,7 @@ export function TasksPage({
                         type="range"
                         min="1"
                         max="5"
+                        step="1"
                         value={taskForm.importance}
                         onChange={(e) => setTaskForm({ ...taskForm, importance: Number(e.target.value) })}
                         disabled={Boolean(busy)}
@@ -250,6 +253,18 @@ export function TasksPage({
                     </div>
                   </label>
                 </div>
+
+                <label className="field-label">
+                  Task style
+                  <select
+                    value={taskForm.task_mode || 'active'}
+                    onChange={(e) => setTaskForm({ ...taskForm, task_mode: e.target.value })}
+                    disabled={Boolean(busy)}
+                  >
+                    <option value="active">Active — needs focused attention</option>
+                    <option value="passive">Passive — can run alongside one light task</option>
+                  </select>
+                </label>
 
                 <label className="field-label">
                   <div className="field-label-row">
@@ -268,7 +283,7 @@ export function TasksPage({
                   />
                 </label>
 
-                <RecurrenceFields form={taskForm} setForm={setTaskForm} disabled={Boolean(busy)} />
+                <RecurrenceFields form={taskForm} setForm={setTaskForm} disabled={Boolean(busy)} minDate={todayIso} />
 
                 <button
                   type="submit"
@@ -320,36 +335,66 @@ export function TasksPage({
                 </div>
               ) : (
                 <div className="tasks-card-list">
-                  {activeTasks.map((task) => (
-                    <div key={task.id} className="task-row-card">
+                  {activeTasks.map((task) => {
+                    const isGoogleTask = Boolean(task.read_only || task.source === 'google_tasks')
+                    const hasFixedSlot = Boolean(task.time_precision === 'fixed_time' && task.scheduled_date && task.scheduled_start_time && task.scheduled_end_time)
+                    return (
+                    <div key={task.id} className={`task-row-card${isGoogleTask ? ' google-readonly-task-row' : ''}`}>
                       <div className="task-check-col">
                         <input
                           type="checkbox"
                           checked={false}
-                          disabled={Boolean(busy)}
-                          title="Mark as completed"
-                          aria-label={`Mark "${task.name}" completed`}
+                          disabled={Boolean(busy) || isGoogleTask}
+                          title={isGoogleTask ? 'Imported from Google Tasks (read-only)' : 'Mark as completed'}
+                          aria-label={isGoogleTask ? `"${task.name}" imported from Google Tasks (read-only)` : `Mark "${task.name}" completed`}
                           onChange={(e) => handleToggleTaskCompletion(task.id, e.target.checked)}
                         />
                       </div>
                       <div className="task-info-col">
-                        <strong className="task-name-text">{task.name}</strong>
+                        <div className="task-title-with-source">
+                          <strong className="task-name-text">{task.name}</strong>
+                          {isGoogleTask && (
+                            <span className="google-source-badge">Google Task · Read-only</span>
+                          )}
+                        </div>
                         {task.series_id && (
                           <span className="recurrence-indicator" title="Recurring occurrence">
                             <RepeatIcon size={12} /> {task.occurrence_date}
                           </span>
                         )}
                         <div className="task-meta-chips">
-                          <span className="meta-chip duration-chip">
-                            <ClockIcon size={12} />
-                            <span>{formatMinutes(task.duration)}</span>
-                          </span>
-                          <span className="meta-chip diff-chip">
-                            Diff {task.difficulty}/5
-                          </span>
-                          <span className="meta-chip imp-chip">
-                            Imp {task.importance}/5
-                          </span>
+                          {isGoogleTask ? (
+                            hasFixedSlot ? (
+                              <>
+                                <span className="meta-chip duration-chip">
+                                  <ClockIcon size={12} />
+                                  <span>{formatMinutes(task.duration)}</span>
+                                </span>
+                                <span className="meta-chip">
+                                  Scheduled: {task.scheduled_date} {task.scheduled_start_time}–{task.scheduled_end_time}
+                                </span>
+                              </>
+                            ) : (
+                              <span className="google-date-only-badge">
+                                {task.time_precision === 'date_only'
+                                  ? 'Date-only due · EDI schedules dynamically (no Google time-of-day)'
+                                  : 'No Google time · EDI schedules dynamically'}
+                              </span>
+                            )
+                          ) : (
+                            <>
+                              <span className="meta-chip duration-chip">
+                                <ClockIcon size={12} />
+                                <span>{formatMinutes(task.duration)}</span>
+                              </span>
+                              <span className="meta-chip diff-chip">
+                                Diff {task.difficulty}/5
+                              </span>
+                              <span className="meta-chip imp-chip">
+                                Imp {task.importance}/5
+                              </span>
+                            </>
+                          )}
                           {task.deadline && (
                             <span className="meta-chip deadline-chip">
                               Due {task.deadline}
@@ -364,27 +409,33 @@ export function TasksPage({
                         )}
                       </div>
                       <div className="task-actions-col">
-                        <button
-                          type="button"
-                          className="button button-quiet button-sm"
-                          onClick={() => handleOpenEdit(task)}
-                          disabled={Boolean(busy)}
-                          title="Edit task attributes"
-                        >
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          className="button button-danger-quiet button-sm"
-                          onClick={() => handleTaskDelete(task)}
-                          disabled={Boolean(busy)}
-                          title="Delete task permanently"
-                        >
-                          Delete
-                        </button>
+                        {isGoogleTask ? (
+                          <span className="subtext" style={{ fontSize: '0.78rem' }}>Read-only</span>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              className="button button-quiet button-sm"
+                              onClick={() => handleOpenEdit(task)}
+                              disabled={Boolean(busy)}
+                              title="Edit task attributes"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              className="button button-danger-quiet button-sm"
+                              onClick={() => handleTaskDelete(task)}
+                              disabled={Boolean(busy)}
+                              title="Delete task permanently"
+                            >
+                              Delete
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
-                  ))}
+                  )})}
                 </div>
               )}
             </section>
@@ -418,30 +469,40 @@ export function TasksPage({
 
                 {showCompleted && (
                   <div className="tasks-card-list completed-list">
-                    {completedTasks.map((task) => (
-                      <div key={task.id} className="task-row-card completed-task-row">
+                    {completedTasks.map((task) => {
+                      const isGoogleTask = Boolean(task.read_only || task.source === 'google_tasks')
+                      const hasFixedSlot = Boolean(task.time_precision === 'fixed_time')
+                      return (
+                      <div key={task.id} className={`task-row-card completed-task-row${isGoogleTask ? ' google-readonly-task-row' : ''}`}>
                         <div className="task-check-col">
                           <input
                             type="checkbox"
                             checked={true}
-                            disabled={Boolean(busy)}
-                            title="Reopen task"
-                            aria-label={`Reopen "${task.name}"`}
+                            disabled={Boolean(busy) || isGoogleTask}
+                            title={isGoogleTask ? 'Imported from Google Tasks (read-only)' : 'Reopen task'}
+                            aria-label={isGoogleTask ? `"${task.name}" imported from Google Tasks (read-only)` : `Reopen "${task.name}"`}
                             onChange={() => handleToggleTaskCompletion(task.id, false)}
                           />
                         </div>
                         <div className="task-info-col">
-                          <span className="task-name-text strike">{task.name}</span>
+                          <div className="task-title-with-source">
+                            <span className="task-name-text strike">{task.name}</span>
+                            {isGoogleTask && (
+                              <span className="google-source-badge">Google Task · Read-only</span>
+                            )}
+                          </div>
                           {task.series_id && (
                             <span className="recurrence-indicator" title="Recurring occurrence">
                               <RepeatIcon size={12} /> {task.occurrence_date}
                             </span>
                           )}
                           <div className="task-meta-chips">
-                            <span className="meta-chip duration-chip">
-                              <ClockIcon size={12} />
-                              <span>{formatMinutes(task.duration)}</span>
-                            </span>
+                            {(!isGoogleTask || hasFixedSlot) && (
+                              <span className="meta-chip duration-chip">
+                                <ClockIcon size={12} />
+                                <span>{formatMinutes(task.duration)}</span>
+                              </span>
+                            )}
                             {task.completed_at && (
                               <span className="meta-chip completed-at-chip">
                                 Finished: {new Date(task.completed_at).toLocaleDateString()}
@@ -456,25 +517,31 @@ export function TasksPage({
                           )}
                         </div>
                         <div className="task-actions-col">
-                          <button
-                            type="button"
-                            className="button button-quiet button-sm reopen-btn"
-                            onClick={() => handleToggleTaskCompletion(task.id, false)}
-                            disabled={Boolean(busy)}
-                          >
-                            Reopen
-                          </button>
-                          <button
-                            type="button"
-                            className="button button-danger-quiet button-sm"
-                            onClick={() => handleTaskDelete(task)}
-                            disabled={Boolean(busy)}
-                          >
-                            Delete
-                          </button>
+                          {isGoogleTask ? (
+                            <span className="subtext" style={{ fontSize: '0.78rem' }}>Read-only</span>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                className="button button-quiet button-sm reopen-btn"
+                                onClick={() => handleToggleTaskCompletion(task.id, false)}
+                                disabled={Boolean(busy)}
+                              >
+                                Reopen
+                              </button>
+                              <button
+                                type="button"
+                                className="button button-danger-quiet button-sm"
+                                onClick={() => handleTaskDelete(task)}
+                                disabled={Boolean(busy)}
+                              >
+                                Delete
+                              </button>
+                            </>
+                          )}
                         </div>
                       </div>
-                    ))}
+                    )})}
                   </div>
                 )}
               </section>
@@ -597,8 +664,11 @@ export function TasksPage({
                   </div>
 
                   <div className="history-task-list">
-                    {group.tasks.map((task) => (
-                      <div key={task.id} className="panel history-task-card">
+                    {group.tasks.map((task) => {
+                      const isGoogleTask = Boolean(task.read_only || task.source === 'google_tasks')
+                      const hasFixedSlot = Boolean(task.time_precision === 'fixed_time')
+                      return (
+                      <div key={task.id} className={`panel history-task-card${isGoogleTask ? ' google-readonly-task-row' : ''}`}>
                         <div className="history-task-main">
                           <div className="history-task-check">
                             <span className="completed-check-badge" title="Completed">
@@ -609,6 +679,9 @@ export function TasksPage({
                           <div className="history-task-details">
                             <div className="history-task-title-row">
                               <strong className="history-task-title">{task.name}</strong>
+                              {isGoogleTask && (
+                                <span className="google-source-badge">Google Task · Read-only</span>
+                              )}
                               {task.series_id && (
                                 <span className="recurrence-indicator" title="Recurring occurrence">
                                   <RepeatIcon size={12} /> {task.occurrence_date}
@@ -623,16 +696,22 @@ export function TasksPage({
                             </div>
 
                             <div className="task-meta-chips" style={{ marginTop: '6px' }}>
-                              <span className="meta-chip duration-chip">
-                                <ClockIcon size={12} />
-                                <span>{formatMinutes(task.duration)}</span>
-                              </span>
-                              <span className="meta-chip imp-chip">
-                                Imp {task.importance}/5
-                              </span>
-                              <span className="meta-chip diff-chip">
-                                Diff {task.difficulty}/5
-                              </span>
+                              {(!isGoogleTask || hasFixedSlot) && (
+                                <span className="meta-chip duration-chip">
+                                  <ClockIcon size={12} />
+                                  <span>{formatMinutes(task.duration)}</span>
+                                </span>
+                              )}
+                              {!isGoogleTask && (
+                                <>
+                                  <span className="meta-chip imp-chip">
+                                    Imp {task.importance}/5
+                                  </span>
+                                  <span className="meta-chip diff-chip">
+                                    Diff {task.difficulty}/5
+                                  </span>
+                                </>
+                              )}
                               {task.deadline && (
                                 <span className="meta-chip deadline-chip">
                                   Due {task.deadline}
@@ -649,7 +728,7 @@ export function TasksPage({
                           </div>
                         </div>
                       </div>
-                    ))}
+                    )})}
                   </div>
                 </section>
               ))}

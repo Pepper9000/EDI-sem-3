@@ -1,6 +1,6 @@
 # PROJECT_STATUS.md — DayPlan (Chronos)
 
-**Overall Status:** M00–M11.4, **Editorial UI/UX Redesign (V1)**, **Editorial UI/UX Refinement (V2)**, and **Editorial Visual Polish & Profile Picture Support (V3)** are complete and verified. All planned backend, Node unit, Vitest component, and Playwright E2E suites pass across isolated temporary databases, `README.md` matches the implementation, and `data/dayplan.db` remains untouched.
+**Overall Status:** M00–M12, **Editorial UI/UX Redesign (V1–V3)**, and **Google Calendar Events & Google Tasks Integration (Phases 1–2 + Expanded Scope)** are complete and verified. All planned backend, Node unit, Vitest component, and Playwright E2E suites pass across isolated temporary databases, `README.md` matches the implementation, and `data/dayplan.db` remains untouched.
 
 ---
 
@@ -107,14 +107,30 @@
   - **Authenticated Profile Picture Support (`backend/services/{db,profile_pictures}.py`, `backend/routes/auth.py`, `frontend/src/utils/profilePicture.js`, `Header.jsx`, `SettingsPage.jsx`, `App.jsx`, `api.js`):** Added backward-compatible `users.profile_picture` SQLite column, pure-Python JPEG/PNG/WebP container/dimension & `<= 2 MiB` validation (strictly outside JWTs and scoped per `user_id`), authenticated `PUT/DELETE /auth/profile-picture` endpoints, client-side centered square crop (`profilePicture.js`), and upload/preview/save/replace/remove controls in `SettingsPage.jsx` with automatic avatar rendering across `Header.jsx` and fallback to initials.
   - **V3 Verification Added:** `backend/tests/test_profile_picture.py` (`4` pytest tests covering PNG/JPEG/WebP persistence across `/auth/me`/login/refresh, invalid/oversize rejections, tenant isolation, and legacy DB migration), `frontend/src/utils/profilePicture.test.js` (`2` Node unit tests), updated `Header.test.jsx` (`4` tests) & `SettingsPage.test.jsx` (`3` tests), plus `2` Playwright E2E V3 tests in `editorial-redesign.spec.js`.
 
+- **Google Calendar Integration (Phase 1: OAuth 2.0):**
+  - **Encrypted Storage & Single-Use State Schema (`backend/services/db.py`, `backend/.env.example`):** Added `google_oauth_states` (SHA-256 hashed 10-minute single-use states bound to initiating `user_id` and validated return origin) and `google_calendar_connections` (Fernet-encrypted access & refresh tokens scoped per `user_id` via `GOOGLE_OAUTH_TOKEN_ENCRYPTION_KEY`; fail-closed if missing or invalid).
+  - **OAuth Service & Routes (`backend/services/google_calendar_oauth.py`, `backend/routes/google_calendar.py`, `backend/main.py`):** Added `POST /auth/google-calendar/authorize`, `GET /auth/google-calendar/callback`, `GET /auth/google-calendar/status`, and `DELETE /auth/google-calendar` requesting least-privilege scopes (`openid`, `userinfo.email`, `calendar.freebusy`), verifying exact email match against the authenticated DayPlan user's email, preserving existing encrypted refresh tokens on reauth/refresh when omitted by Google, handling `invalid_grant`/revocation (`needs_reauth`), revoking tokens best-effort on mismatch/disconnect, and never placing Google tokens in JWTs or redirect URLs. Added SPA fallback routes in `main.py` for `/settings` callback redirects in single-process mode.
+  - **Settings UI (`frontend/src/components/pages/SettingsPage.jsx`, `App.jsx`, `api.js`):** Added compact Google Calendar section showing `Not connected` / `Connected` badge, connected Google email, concise loading/error notices parsed cleanly from callback query params, `Connect Google Calendar`, and `Disconnect`, while clearing connection state on logout. No busy-slot sync or scheduler changes added in Phase 1.
+
+- **Google Calendar Integration (Phase 2: Automatic 30-Day Busy-Slot Synchronization):**
+  - **Isolated External Busy Snapshot (`backend/services/db.py`, `backend/models/schemas.py`):** Added `google_calendar_busy_intervals` table (`user_id`, `start_utc`, `end_utc`, `date_local`, `start_time_local`, `end_time_local`, `source='google_calendar'`, `synced_at`), sync status columns on `google_calendar_connections` (`last_synced_at`, `last_sync_status`, `last_sync_error`, `last_sync_error_code`), and additive `source` field on `TimeBlock`. Manual `time_blocks`, `recurring_busy_blocks`, and `availability` stay strictly separate and untouched.
+  - **FreeBusy Sync Engine & Concurrency Guard (`backend/services/google_calendar_sync.py`, `backend/routes/google_calendar.py`):** Queries `https://www.googleapis.com/calendar/v3/freeBusy` for the primary calendar across the next 30 local days (including today), normalizes/clips multi-day all-day, overlapping, and DST-spanning intervals into merged local day slices without fetching event titles/descriptions/attendees, atomically swaps each user's snapshot inside a SQLite transaction, preserves the last good snapshot on API/network failures, refreshes expired access tokens transparently (`force_refresh` on 401), prevents duplicate/concurrent per-user syncs via `threading.Lock` + cooldown dedupe, cleans up imported intervals on `DELETE /auth/google-calendar`, and exposes `POST /auth/google-calendar/sync`.
+  - **Scheduler, Validation & Automatic Frontend Triggers (`backend/services/state.py`, `App.jsx`, `SettingsPage.jsx`, `AvailabilityPage.jsx`, `CalendarPage.jsx`):** Included `external_busy_blocks` in `UserState.get_effective_time_blocks()` / `get_effective_time_blocks_for_date()` so existing auto-allocation, EDF feasibility, recovery reservation, manual move conflicts, and task reflow respect Google busy intervals while keeping `AvailabilityPage` manual `Busy Commitments` editable-only and rendering read-only `Google Busy` blocks on `CalendarPage`. Wired auto-sync on workspace open, OAuth reconnect, every 10 minutes while open, and `Sync Now` / `Last synced` / error reporting in `SettingsPage.jsx`.
+
+- **Google Calendar Integration (Expanded Scope: Events v3, Appointments/Meetings & Read-Only Google Tasks v1):**
+  - **Minimal Read-Only Scope Upgrade (`backend/services/google_calendar_oauth.py`, `backend/routes/google_calendar.py`):** Upgraded OAuth scopes to `openid`, `https://www.googleapis.com/auth/userinfo.email`, `https://www.googleapis.com/auth/calendar.events.readonly`, and `https://www.googleapis.com/auth/tasks.readonly` (no write permissions). Existing FreeBusy-only connections cleanly detect `requires_scope_upgrade=True` / `needs_reauth=True` and prompt `Reconnect Google Calendar` in Settings without losing existing snapshots.
+  - **Events API v3 + Google Tasks API v1 Reconciliation (`backend/services/db.py`, `backend/services/google_calendar_sync.py`):** Extended `google_calendar_busy_intervals` with `google_event_id`, `title`, and `event_type` (`event`, `appointment`, `out_of_office`, `focus_time`, `from_gmail`) filtered cleanly for `status != 'cancelled'`, `transparency != 'transparent'`, and `eventType != 'workingLocation'` with `singleEvents=true` recurrence expansion over the 30-day horizon. Added `google_imported_tasks` table (`user_id`, `google_tasklist_id`, `google_task_id`, `title`, `notes`, `due_date`, `completed`, `completed_at`, `scheduled_*`, `time_precision`, `updated_at_google`) reconciled in SQLite per user, returned in `GET /tasks` and `GET /tasks/history` with negative synthetic IDs and `source='google_tasks'`, `read_only=True`, and deleted cleanly alongside busy intervals on `DELETE /auth/google-calendar`.
+  - **Date-Only vs. Fixed-Time Scheduling & HTTP 403 Protection (`backend/services/state.py`, `backend/services/scheduler.py`, `backend/routes/tasks.py`):** Confirmed against Google Tasks v1 docs that `due` discards time-of-day (`date_only` stays unscheduled with explicit API limitation reason and never fabricates durations/times). Fixed-time external tasks (`time_precision='fixed_time'`) render at exact timestamps (`is_external=True`, `read_only=True`), stay excluded from automatic reflow, and reserve intervals in `UserState._reserved_external_intervals_for_date` so local tasks never overlap them. Every task mutation route (`PUT`, `PUT /series`, `PATCH /completion`, `DELETE`, `DELETE /series`, `POST /reschedule`) rejects imported Google Task IDs with HTTP `403`.
+  - **Frontend Read-Only Indicators, Event Labels & Sync Coalescing (`frontend/src/App.jsx`, `SettingsPage.jsx`, `CalendarPage.jsx`, `TasksPage.jsx`, `TodayPage.jsx`, `editorial.css`):** Displayed `Google · <Event/Appointment Title>` on Calendar busy blocks, `Google Task · Read-only` badges and date-only due limitation notices across Tasks, History, Today, and Calendar, disabled checkboxes/Reopen/Edit/Delete/drag/`Move…`/`Move to…`/Reschedule controls for read-only Google items, surfaced `imported_tasks_count` and scope-upgrade state in Settings, refreshed tasks + history + schedule + time blocks together on sync/disconnect, and coalesced quiet background syncs with explicit `Sync Now` via in-flight promise waiting.
+
 ---
 
 ## Architecture & Important File Locations
-- **Backend Entry & Routers:** `backend/main.py`, `backend/routes/{auth,availability,energy,feedback,readiness,settings,tasks}.py`
-- **Schemas & Persistence:** `backend/models/schemas.py`, `backend/services/db.py`, `backend/services/profile_pictures.py`, `backend/services/recurrence.py` (SQLite WAL, `data/dayplan.db` default, override via `DAYPLAN_DB_PATH`)
+- **Backend Entry & Routers:** `backend/main.py`, `backend/routes/{auth,availability,energy,feedback,google_calendar,readiness,settings,tasks}.py`
+- **Schemas & Persistence:** `backend/models/schemas.py`, `backend/services/db.py`, `backend/services/google_calendar_oauth.py`, `backend/services/google_calendar_sync.py`, `backend/services/profile_pictures.py`, `backend/services/recurrence.py` (SQLite WAL, `data/dayplan.db` default, override via `DAYPLAN_DB_PATH`)
 - **State, Readiness, Insights & Scheduling:** `backend/services/state.py`, `backend/services/readiness.py`, `backend/services/insights.py`, `backend/services/scheduler.py`
 - **ML Pipeline & Evaluation:** `backend/ml/personalization.py` (`StandardScaler -> LogisticRegression` on `[energy, difficulty, duration]`; LOOCV gated at `>= 10` records and `>= 2` per class)
-- **Backend Tests:** `backend/test_api.py`, `backend/tests/{test_concurrent_task_ids,test_deadline_scheduling,test_history_and_notes,test_pass1_fixes,test_profile_picture,test_recurring_tasks,test_user_settings,test_wearable_integration}.py`
+- **Backend Tests:** `backend/test_api.py`, `backend/tests/{test_concurrent_task_ids,test_deadline_scheduling,test_google_calendar_oauth,test_google_calendar_sync,test_history_and_notes,test_pass1_fixes,test_profile_picture,test_recurring_tasks,test_user_settings,test_wearable_integration}.py`
 - **Frontend Entry & API Client:** `frontend/src/App.jsx`, `frontend/src/services/api.js`, `frontend/src/services/insights.js`
 - **Frontend Utilities & Pages:** `frontend/src/utils/{helpers,deadlineWarnings,mlInsights,navigation,profilePicture,theme,wearable}.js`, `frontend/src/components/{Header.jsx,ModalDialog.jsx,NavigationWheel.jsx,RecurrenceFields.jsx,editorial/{ArtworkOrnaments,CursorAuraLayer,VerticalClock,useRevealOnScroll}.{jsx,js},pages/{HomePage,TodayPage,CalendarPage,TasksPage,AvailabilityPage,ReadinessPage,InsightsPage,FeedbackPage,SettingsPage}.jsx}`, `frontend/src/index.css`, `frontend/src/styles/editorial.css`
 - **Frontend Tests:** `frontend/src/services/api.test.js`, `frontend/src/utils/{deadlineWarnings,mlInsights,navigation,profilePicture,theme,wearable}.test.js`, `frontend/src/components/{Header,ModalDialog,NavigationWheel,RecurrenceFields}.test.jsx`, `frontend/src/components/pages/{HomePage,TodayPage,CalendarPage,FeedbackPage,TasksPage,ReadinessPage,SettingsPage}.test.jsx`, and `frontend/e2e/{auth,editorial-redesign,tasks-and-recurrence,availability-and-calendar,feedback-and-insights,readiness-and-settings,responsive-and-theme}.spec.js`
@@ -122,7 +138,7 @@
 ---
 
 ## Key API Contracts
-- **Auth:** `POST /auth/register`, `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout`, `GET /auth/me`, `PUT /auth/profile-picture`, `DELETE /auth/profile-picture`
+- **Auth & Google Calendar Sync:** `POST /auth/register`, `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout`, `GET /auth/me`, `PUT /auth/profile-picture`, `DELETE /auth/profile-picture`, `POST /auth/google-calendar/authorize`, `GET /auth/google-calendar/callback`, `GET /auth/google-calendar/status`, `POST /auth/google-calendar/sync`, `DELETE /auth/google-calendar`
 - **Tasks & Scheduling:** `GET/POST/DELETE /tasks`, `GET /tasks/history`, `PUT /tasks/{task_id}`, `PUT/DELETE /tasks/{task_id}/series`, `PATCH /tasks/{task_id}/completion`, `DELETE /tasks/{task_id}`, `POST /tasks/{task_id}/reschedule`, `GET /schedule`
   - Recurring tasks expose additive `series_id`, `occurrence_id`, `occurrence_date`, recurrence settings, and occurrence deadline metadata. One-off tasks continue to work with null recurrence metadata.
   - `/schedule` returns `days` (7 consecutive days), `schedule` (target day entries), `weekly_overview`, `unscheduled_tasks`, `deadline_warnings`, `horizon_start`, `horizon_end`, plus readiness/energy summary fields.
@@ -254,6 +270,49 @@ cd "C:\EDI sem 3\frontend"
 - **Editorial V3 Production Build (`vite build`):** Passed (45 modules).
 - **Editorial V3 Full Backend Suite (`pytest -q`):** **236 passed, 0 failed** (3 existing `slowapi` deprecation warnings).
 - **Editorial V3 Diff Check:** `git diff --check` passed.
+- **Google Calendar Phase 1 Node Unit Tests (`npm run test:unit`):** **110 passed, 0 failed**.
+- **Google Calendar Phase 1 Vitest Component Tests (`npm run test:components`):** **11 files, 29 passed, 0 failed**.
+- **Google Calendar Phase 1 Playwright E2E Tests (`npm run test:e2e`):** **7 specs, 25 passed, 0 failed** (`chromium`).
+- **Google Calendar Phase 1 Combined Frontend Tests (`npm run test:all`):** **164 passed, 0 failed** (`110` Node + `29` Vitest + `25` Playwright).
+- **Google Calendar Phase 1 Frontend Lint (`oxlint`):** **0 warnings, 0 errors** (60 files, 104 rules).
+- **Google Calendar Phase 1 Production Build (`vite build`):** Passed (45 modules).
+- **Google Calendar Phase 1 Full Backend Suite (`pytest -q`):** **240 passed, 0 failed** (3 existing `slowapi` deprecation warnings).
+- **Google Calendar Phase 1 Diff Check:** `git diff --check` passed.
+- **Google Calendar Phase 2 Node Unit Tests (`npm run test:unit`):** **110 passed, 0 failed**.
+- **Google Calendar Phase 2 Vitest Component Tests (`npm run test:components`):** **11 files, 30 passed, 0 failed**.
+- **Google Calendar Phase 2 Playwright E2E Tests (`npm run test:e2e`):** **7 specs, 25 passed, 0 failed** (`chromium`).
+- **Google Calendar Phase 2 Combined Frontend Tests (`npm run test:all`):** **165 passed, 0 failed** (`110` Node + `30` Vitest + `25` Playwright).
+- **Google Calendar Phase 2 Frontend Lint (`oxlint`):** **0 warnings, 0 errors** (60 files, 104 rules).
+- **Google Calendar Phase 2 Production Build (`vite build`):** Passed (45 modules).
+- **Google Calendar Phase 2 Full Backend Suite (`pytest -q`):** **244 passed, 0 failed** (3 existing `slowapi` deprecation warnings).
+- **Google Calendar Phase 2 Diff Check:** `git diff --check` passed.
+- **Google Expanded Scope Node Unit Tests (`npm run test:unit`):** **110 passed, 0 failed**.
+- **Google Expanded Scope Vitest Component Tests (`npm run test:components`):** **11 files, 32 passed, 0 failed**.
+- **Google Expanded Scope Playwright E2E Tests (`npm run test:e2e`):** **7 specs, 25 passed, 0 failed** (`chromium`).
+- **Google Expanded Scope Combined Frontend Tests (`npm run test:all`):** **167 passed, 0 failed** (`110` Node + `32` Vitest + `25` Playwright).
+- **Google Expanded Scope Frontend Lint (`oxlint`):** **0 warnings, 0 errors** (60 files, 104 rules).
+- **Google Expanded Scope Production Build (`vite build`):** Passed (45 modules).
+- **Google Expanded Scope Full Backend Suite (`pytest -q`):** **244 passed, 0 failed** (3 existing `slowapi` deprecation warnings).
+- **Google Expanded Scope Diff Check:** `git diff --check` passed.
+- **M12 Flexible Scheduling & Start-of-Day Node Unit Tests (`npm run test:unit`):** **112 passed, 0 failed**.
+- **M12 Vitest Component Tests (`npm run test:components`):** **11 files, 33 passed, 0 failed**.
+- **M12 Playwright E2E Tests (`npm run test:e2e`):** **7 specs, 26 passed, 0 failed** (`chromium`).
+- **M12 Combined Frontend Tests (`npm run test:all`):** **171 passed, 0 failed** (`112` Node + `33` Vitest + `26` Playwright).
+- **M12 Frontend Lint (`oxlint`):** **0 errors, 2 pre-existing `react(purity)` warnings on `App.jsx`** (60 files, 104 rules).
+- **M12 Production Build (`vite build`):** Passed (45 modules).
+- **M12 Full Backend Suite (`pytest -q` & `pytest tests test_api.py -q`):** **255 passed, 0 failed** in both default and reversed module orders (3 existing `slowapi` deprecation warnings).
+- **M12 Diff Check:** `git diff --check` passed.
+- **M12.1 Manual Calendar Moves & Preferred Hours Layout:** The Add Time panel wraps long titles and controls without horizontal overflow at desktop/mobile widths. Whole-task moves preview each work segment and recovery break; rejected moves retain the dialog and show the server validation detail. Partial moves preserve scheduled/unscheduled duration, allow moving a single scheduled slice, and present chronological Part labels while retaining stable section identity.
+- **M12.1 Focused Backend Tests:** `tests/test_requested_task_behaviors.py` **8 passed**.
+- **M12.1 Focused Calendar Component Tests:** `CalendarPage.test.jsx` **9 passed**; full Vitest suite **11 files, 39 passed**.
+- **M12.1 Frontend Unit Tests:** **112 passed**. Preferred Hours layout E2E: **1 passed** at desktop and mobile widths, including long content.
+- **M12.1 Frontend Lint & Build:** `oxlint` **0 errors, 2 existing `react(purity)` warnings**; production build passed.
+- **M12.1 Focused Backend Regressions:** `tests/test_requested_task_behaviors.py` + `tests/test_deadline_scheduling.py`: **45 passed, 0 failed** (5 deprecation warnings). Test clocks now freeze both the scheduler and the task route's imported clock; production date validation is unchanged.
+- **Final Full Backend Suite (`pytest -q`):** **267 passed, 0 failed** (5 existing deprecation warnings).
+- **Final Frontend Suite (`npm run test:all`):** **178 passed, 0 failed** (`112` Node unit + `39` Vitest component + `27` Playwright E2E).
+- **Final Frontend Lint (`oxlint`):** **0 errors, 2 existing `react(purity)` warnings** in `App.jsx`.
+- **Final Production Build (`vite build`):** Passed.
+- **Final Diff Check (`git diff --check`):** Passed.
 
 ---
 
@@ -263,7 +322,7 @@ cd "C:\EDI sem 3\frontend"
 1. **Feedback Page `IndexSizeError` (Unreproduced):** Neither code inspection (zero `Range.setEnd` / `setSelectionRange` calls in `frontend/src`) nor M08.1/M11.4 browser and text-selection rerender tests reproduced `IndexSizeError`. The root cause remains unconfirmed; no speculative workaround was introduced. Unstable history keys and missing `created_at` fields were resolved cleanly.
 
 ### Known Scheduler Limitations (Design Scope, Not Defects)
-1. **Fixed Manual Placements:** Manual tasks remain locked and are never split or moved. An existing manual placement longer than 90 minutes cannot be interrupted by an inserted recovery break; automatic capacity is reserved around manual intervals where possible.
+1. **Fixed Manual Placements:** Manual placements stay fixed during automatic reflow. Placements longer than the configured continuous-work limit are represented as work sections with the required recovery break; a move is rejected if the full placement and break cannot fit.
 2. **Greedy `protected_tasks` Admission:** Under overloaded in-horizon deadlines, `protected_tasks` admits tasks greedily in `-score` order rather than maximizing completed task count or total weighted value.
 3. **No Global Optimization:** Uses score-ordered forward allocation with an EDF feasibility guard rather than an exact ILP/CP-SAT global solver.
 4. **Fixed Circadian Profile:** Slot matching uses the existing fixed hourly profile and is not personalized from biological measurements or learned predictions.
@@ -277,7 +336,7 @@ cd "C:\EDI sem 3\frontend"
 ---
 
 ## Prioritized Roadmap & Recommended Next Milestone
-1. **M00–M11.4 Complete:** Ready for academic demonstration and release review. Future extensions (`docs/deep-research-specification/deep-research-report.md`): real wearable SDK synchronization, offline hyperparameter tuning, and refactoring nested calendar card buttons.
+1. **M00–M12 Complete:** Ready for academic demonstration, Phase 3 Google Calendar write synchronization, and release review. Future extensions (`docs/deep-research-specification/deep-research-report.md`): Google Calendar Phase 3 write-back, real wearable SDK synchronization, offline hyperparameter tuning, and refactoring nested calendar card buttons.
 
 ### M08 Acceptance Criteria
 - M08.1 browser verification covers deadline warnings, Insights ML states, Calendar alignment, logout, and 375px layout; the reported Feedback exception remains unreproduced.

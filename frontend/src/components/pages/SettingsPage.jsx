@@ -24,6 +24,11 @@ export function SettingsPage({
   currentUser,
   onSaveProfilePicture,
   onRemoveProfilePicture,
+  googleCalendarStatus = null,
+  googleCalendarNotice = null,
+  onConnectGoogleCalendar,
+  onSyncGoogleCalendar,
+  onDisconnectGoogleCalendar,
   onLogout,
   busy,
   error = '',
@@ -113,6 +118,21 @@ export function SettingsPage({
             </div>
             <div className="settings-fields-grid">
               <label className="field-label">
+                Start of day
+                <input
+                  type="time"
+                  min="00:00"
+                  max="16:59"
+                  required
+                  value={settingsDraft.start_of_day || '06:00'}
+                  onChange={(event) => setSettingsDraft((current) => ({
+                    ...current,
+                    start_of_day: event.target.value,
+                  }))}
+                  disabled={Boolean(busy)}
+                />
+              </label>
+              <label className="field-label">
                 Planning cutoff
                 <input
                   type="time"
@@ -159,16 +179,38 @@ export function SettingsPage({
                   disabled={Boolean(busy)}
                 />
               </label>
+              <label className="field-label">
+                Reminder timezone (IANA)
+                <input
+                  type="text"
+                  value={settingsDraft.timezone || 'UTC'}
+                  placeholder="Asia/Kolkata"
+                  onChange={(event) => setSettingsDraft((current) => ({ ...current, timezone: event.target.value }))}
+                  disabled={Boolean(busy)}
+                />
+              </label>
+              <label className="field-label" style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(settingsDraft.email_reminders)}
+                  onChange={(event) => setSettingsDraft((current) => ({ ...current, email_reminders: event.target.checked }))}
+                  disabled={Boolean(busy) || !currentUser?.email}
+                />
+                Email reminders (3 hours and 1 hour before tasks)
+              </label>
             </div>
-            <p className="settings-hint">Limits: 30–240 minutes of continuous work and 5–60 minutes per recovery break.</p>
+            <p className="settings-hint">Waking bounds: Start of day (00:00–16:59, default 06:00) to Cutoff (17:00–23:59). Recovery limits: 30–240m continuous work and 5–60m break.</p>
             <div className="settings-actions">
               <button
                 type="submit"
                 className="button button-primary"
                 disabled={Boolean(busy) || (
-                  settingsDraft.end_of_day === settings.end_of_day
+                  (settingsDraft.start_of_day || '06:00') === (settings.start_of_day || '06:00')
+                  && settingsDraft.end_of_day === settings.end_of_day
                   && settingsDraft.continuous_work_minutes === settings.continuous_work_minutes
                   && settingsDraft.recovery_break_minutes === settings.recovery_break_minutes
+                  && settingsDraft.email_reminders === settings.email_reminders
+                  && settingsDraft.timezone === settings.timezone
                 )}
               >
                 {busy === 'settings' ? 'Saving…' : 'Save scheduling settings'}
@@ -277,6 +319,108 @@ export function SettingsPage({
               Sign out
             </button>
           </div>
+        </section>
+
+        <section className="settings-section" aria-labelledby="settings-google-calendar-title">
+          <div className="panel-heading">
+            <div>
+              <span className="eyebrow">CALENDAR OAUTH</span>
+              <h2 id="settings-google-calendar-title">Google Calendar</h2>
+            </div>
+            <span className={`status-tag ${googleCalendarStatus?.connected ? 'status-completed' : 'status-neutral'}`}>
+              {googleCalendarStatus?.connected
+                ? (googleCalendarStatus.requires_scope_upgrade
+                  ? 'Scope upgrade required'
+                  : googleCalendarStatus.needs_reauth
+                    ? 'Reconnect required'
+                    : 'Connected')
+                : 'Not connected'}
+            </span>
+          </div>
+
+          {googleCalendarNotice && (
+            <div
+              className={googleCalendarNotice.type === 'error' ? 'error-banner' : 'info-banner'}
+              role={googleCalendarNotice.type === 'error' ? 'alert' : 'status'}
+              style={{ marginBottom: '12px' }}
+            >
+              {googleCalendarNotice.text}
+            </div>
+          )}
+
+          {googleCalendarStatus?.connected ? (
+            <>
+              {!googleCalendarNotice && googleCalendarStatus.last_sync_status === 'error' && googleCalendarStatus.last_sync_error && (
+                <div className="error-banner" role="alert" style={{ marginBottom: '12px' }}>
+                  {googleCalendarStatus.last_sync_error}
+                </div>
+              )}
+              <div className="settings-account-row">
+                <div>
+                  <strong>{googleCalendarStatus.google_email}</strong>
+                  <span className="subtext" style={{ display: 'block', marginTop: '2px' }}>
+                    {googleCalendarStatus.requires_scope_upgrade
+                      ? 'Additional read-only permissions required for Calendar events & Google Tasks. Reconnect to grant access.'
+                      : googleCalendarStatus.needs_reauth
+                        ? 'Authorization expired or revoked. Reconnect to restore sync.'
+                        : `Events & Tasks read-only · ${googleCalendarStatus.busy_interval_count ?? 0} busy slot${(googleCalendarStatus.busy_interval_count ?? 0) === 1 ? '' : 's'} · ${googleCalendarStatus.imported_tasks_count ?? 0} Google task${(googleCalendarStatus.imported_tasks_count ?? 0) === 1 ? '' : 's'}`}
+                  </span>
+                  <span className="subtext" style={{ display: 'block', marginTop: '2px' }}>
+                    {googleCalendarStatus.last_synced_at
+                      ? `Last synced: ${new Date(googleCalendarStatus.last_synced_at).toLocaleString()}`
+                      : 'Last synced: Not synced yet'}
+                  </span>
+                </div>
+                <div className="settings-avatar-actions">
+                  {onSyncGoogleCalendar && !googleCalendarStatus.needs_reauth && !googleCalendarStatus.requires_scope_upgrade && (
+                    <button
+                      type="button"
+                      className="button button-quiet button-sm"
+                      onClick={onSyncGoogleCalendar}
+                      disabled={Boolean(busy)}
+                    >
+                      {busy === 'google_calendar_sync' ? 'Syncing…' : 'Sync Now'}
+                    </button>
+                  )}
+                  {(googleCalendarStatus.needs_reauth || googleCalendarStatus.requires_scope_upgrade) && onConnectGoogleCalendar && (
+                    <button
+                      type="button"
+                      className="button button-primary button-sm"
+                      onClick={onConnectGoogleCalendar}
+                      disabled={Boolean(busy)}
+                    >
+                      {busy === 'google_calendar' ? 'Redirecting…' : 'Reconnect Google Calendar'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="button button-danger-quiet button-sm"
+                    onClick={onDisconnectGoogleCalendar}
+                    disabled={Boolean(busy)}
+                  >
+                    {busy === 'google_calendar' ? 'Disconnecting…' : 'Disconnect'}
+                  </button>
+                </div>
+              </div>
+            </>
+          ) : (
+            <div className="settings-account-row">
+              <div>
+                <strong>Not connected</strong>
+                <span className="subtext" style={{ display: 'block', marginTop: '2px' }}>
+                  Connect your matching Google account email with read-only access to Calendar events &amp; Google Tasks.
+                </span>
+              </div>
+              <button
+                type="button"
+                className="button button-primary button-sm"
+                onClick={onConnectGoogleCalendar}
+                disabled={Boolean(busy)}
+              >
+                {busy === 'google_calendar' ? 'Redirecting…' : 'Connect Google Calendar'}
+              </button>
+            </div>
+          )}
         </section>
 
         <section className="settings-section" aria-labelledby="settings-integrations-title">

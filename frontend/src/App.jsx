@@ -34,9 +34,12 @@ import {
 
 
 const defaultSettings = {
+  start_of_day: '06:00',
   end_of_day: '22:00',
   continuous_work_minutes: 90,
   recovery_break_minutes: 15,
+  email_reminders: false,
+  timezone: 'UTC',
 }
 const defaultRecurrence = {
   frequency: 'daily',
@@ -47,18 +50,19 @@ const defaultRecurrence = {
   end_date: null,
   max_occurrences: null,
 }
+const pageLoadedAt = new Date()
+const pageDate = new Date(pageLoadedAt.getTime() - pageLoadedAt.getTimezoneOffset() * 60_000).toISOString().slice(0, 10)
 const defaultTaskForm = {
   name: '',
   difficulty: 3,
   duration: 60,
   importance: 3,
-  deadline: '',
+  task_mode: 'active',
+  deadline: pageDate,
   notes: '',
   repeat_enabled: false,
   recurrence: defaultRecurrence,
 }
-const pageLoadedAt = new Date()
-const pageDate = new Date(pageLoadedAt.getTime() - pageLoadedAt.getTimezoneOffset() * 60_000).toISOString().slice(0, 10)
 const pageLoadedHour = pageLoadedAt.getHours()
 const defaultAvailabilityForm = { date: pageDate, start_time: '09:00', end_time: '12:00' }
 const defaultWeeklyForm = { start_time: '09:00', end_time: '12:00' }
@@ -131,10 +135,9 @@ function computeFallbackHorizon(baseDateStr) {
   })
 }
 
-const GRID_START_HOUR = 7
-const GRID_END_HOUR = 23
+const DEFAULT_GRID_START_HOUR = 6
+const DEFAULT_GRID_END_HOUR = 23
 const PIXELS_PER_MINUTE = 1
-const GRID_HEIGHT = (GRID_END_HOUR - GRID_START_HOUR) * 60 * PIXELS_PER_MINUTE
 
 function syncBrowserUrl(targetPath, replace = false) {
   if (typeof window === 'undefined' || !window.history) return
@@ -245,8 +248,41 @@ function App() {
   const [scheduleData, setScheduleData] = useState(null)
   const [selectedDate] = useState(pageDate)
   const [biologicalState, setBiologicalState] = useState(null)
+const GOOGLE_CALENDAR_REASON_MESSAGES = {
+  access_denied: 'Google Calendar permission was declined.',
+  expired_state: 'Your Google Calendar authorization session expired. Please try again.',
+  reused_state: 'This authorization request was already completed or invalid. Please start again.',
+  invalid_state: 'Invalid Google Calendar authorization state. Please try again.',
+  email_mismatch: 'The selected Google account email does not match your DayPlan account email.',
+  missing_scope: 'Required read-only Google Calendar Events & Tasks permissions were not granted.',
+  token_exchange_failed: 'Google authorization code exchange failed. Please try again.',
+  refresh_token_missing: 'Google did not issue offline calendar access. Please try connecting again.',
+  missing_config: 'Google Calendar OAuth is not configured on the backend server.',
+  network_error: 'Could not reach Google while finishing the connection.',
+  missing_user_email: 'Your DayPlan account needs a matching email address before connecting.',
+}
+
+function readInitialGoogleCalendarNotice() {
+  if (typeof window === 'undefined') return null
+  const params = new URLSearchParams(window.location.search)
+  const outcome = params.get('google_calendar')
+  if (!outcome) return null
+  if (outcome === 'connected') {
+    return { type: 'success', text: 'Google Calendar connected cleanly.' }
+  }
+  const reason = params.get('reason') || ''
+  return {
+    type: 'error',
+    text: GOOGLE_CALENDAR_REASON_MESSAGES[reason] || 'Could not complete Google Calendar connection.',
+  }
+}
+
   const [wearableData, setWearableData] = useState(null)
   const [wearableDraft, setWearableDraft] = useState(EMPTY_WEARABLE_DRAFT)
+  const [googleCalendarStatus, setGoogleCalendarStatus] = useState(null)
+  const [googleCalendarNotice, setGoogleCalendarNotice] = useState(() => readInitialGoogleCalendarNotice())
+  const gcalSyncInFlightRef = useRef(null)
+  const gcalWorkspaceSyncedUserRef = useRef(null)
   const [settings, setSettings] = useState(defaultSettings)
   const [settingsDraft, setSettingsDraft] = useState(defaultSettings)
   const [taskForm, setTaskForm] = useState(defaultTaskForm)
@@ -299,9 +335,9 @@ function App() {
   const refreshDashboard = async () => {
     setHistoryLoading(true)
     try {
-      const [taskData, schedule, windows, blocks, energy, bio, wearableRes, feedbackData, settingData, insightsData, readinessRes, historyRes, mlStatusRes, mlEvalRes] = await Promise.all([
+      const [taskData, schedule, windows, blocks, energy, bio, wearableRes, gcalStatusRes, feedbackData, settingData, insightsData, readinessRes, historyRes, mlStatusRes, mlEvalRes] = await Promise.all([
       api.getTasks(), api.getSchedule(), api.getAvailability(), api.getTimeBlocks().catch(() => []), api.getEnergy(),
-      api.getBiologicalState(), api.getWearableData().catch(() => null), api.getFeedback(), api.getSettings(),
+      api.getBiologicalState(), api.getWearableData().catch(() => null), api.getGoogleCalendarStatus().catch(() => null), api.getFeedback(), api.getSettings(),
       api.getProductivityInsights().catch(() => null),
       api.getReadiness().catch(() => null),
       api.getTaskHistory().catch(() => ({ history: [] })),
@@ -317,11 +353,15 @@ function App() {
     const normalizedWearable = normalizeWearableResponse(wearableRes)
     setWearableData(normalizedWearable)
     setWearableDraft(wearableSnapshotToDraft(normalizedWearable))
+    setGoogleCalendarStatus(gcalStatusRes)
     setFeedback(feedbackData)
     const nextSettings = {
+      start_of_day: settingData.start_of_day || defaultSettings.start_of_day,
       end_of_day: settingData.end_of_day || defaultSettings.end_of_day,
       continuous_work_minutes: settingData.continuous_work_minutes ?? defaultSettings.continuous_work_minutes,
       recovery_break_minutes: settingData.recovery_break_minutes ?? defaultSettings.recovery_break_minutes,
+      email_reminders: settingData.email_reminders ?? false,
+      timezone: settingData.timezone || 'UTC',
     }
     setSettings(nextSettings)
     setSettingsDraft(nextSettings)
@@ -375,6 +415,10 @@ function App() {
     setBiologicalState(null)
     setWearableData(null)
     setWearableDraft(EMPTY_WEARABLE_DRAFT)
+    setGoogleCalendarStatus(null)
+    setGoogleCalendarNotice(null)
+    gcalSyncInFlightRef.current = null
+    gcalWorkspaceSyncedUserRef.current = null
     setInsights(null)
     setMlStatusState(null)
     setMlEvaluationState(null)
@@ -497,6 +541,17 @@ function App() {
     }
   }, [currentUser])
 
+  useEffect(() => {
+    if (authLoading || typeof window === 'undefined') return
+    const params = new URLSearchParams(window.location.search)
+    if (!params.has('google_calendar') && !params.has('reason')) return
+    params.delete('google_calendar')
+    params.delete('reason')
+    const cleanQuery = params.toString()
+    const cleanUrl = `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ''}${window.location.hash || ''}`
+    window.history.replaceState({}, '', cleanUrl)
+  }, [authLoading])
+
   const handleAuthSubmit = async (event) => {
     event.preventDefault()
     setAuthError('')
@@ -583,14 +638,144 @@ function App() {
     })
   }
 
+  const handleConnectGoogleCalendar = async () => {
+    setBusy('google_calendar')
+    setError('')
+    setGoogleCalendarNotice(null)
+    try {
+      const origin = typeof window !== 'undefined' ? window.location.origin : null
+      const result = await api.startGoogleCalendarAuth(origin)
+      if (!result?.authorization_url) {
+        throw new Error('Could not initialize Google Calendar authorization.')
+      }
+      window.location.assign(result.authorization_url)
+    } catch (actionError) {
+      const msg = actionError.message || 'Could not start Google Calendar connection.'
+      setGoogleCalendarNotice({ type: 'error', text: msg })
+      setError(msg)
+      setBusy('')
+    }
+  }
+
+  const executeGoogleCalendarSync = useCallback(async ({ force = false, quiet = false } = {}) => {
+    if (gcalSyncInFlightRef.current) {
+      if (!force) return null
+      await gcalSyncInFlightRef.current.catch(() => null)
+    }
+    if (!quiet) {
+      setBusy('google_calendar_sync')
+      setError('')
+      setGoogleCalendarNotice(null)
+    }
+    const runSync = async () => {
+      try {
+        const syncRes = await api.syncGoogleCalendar({ force })
+        setGoogleCalendarStatus(syncRes)
+        if (syncRes?.synced) {
+          const [nextTasks, nextHistory, nextSchedule, nextBlocks] = await Promise.all([
+            api.getTasks().catch(() => null),
+            api.getTaskHistory().catch(() => null),
+            api.getSchedule(),
+            api.getTimeBlocks().catch(() => null),
+          ])
+          if (nextTasks) setTasks(nextTasks)
+          if (nextHistory?.history) setTaskHistory(nextHistory.history)
+          setScheduleData(nextSchedule)
+          if (nextBlocks) setTimeBlocks(nextBlocks)
+        }
+        if (!quiet) {
+          if (syncRes?.last_sync_status === 'error' && syncRes?.last_sync_error) {
+            setGoogleCalendarNotice({ type: 'error', text: syncRes.last_sync_error })
+          } else if (syncRes?.synced) {
+            const intervalCount = syncRes.synced_intervals_count ?? syncRes.busy_interval_count ?? 0
+            const taskCount = syncRes.synced_tasks_count ?? syncRes.imported_tasks_count ?? 0
+            setGoogleCalendarNotice({
+              type: 'success',
+              text: `Synced ${intervalCount} busy event${intervalCount === 1 ? '' : 's'} and ${taskCount} Google task${taskCount === 1 ? '' : 's'} for the next 30 days.`,
+            })
+            setStatusMessage('Google Calendar & Tasks synced.')
+          }
+        }
+        return syncRes
+      } catch (syncError) {
+        if (!quiet) {
+          const isMissingSyncRoute = syncError?.status === 404 || syncError?.message === 'Not Found'
+          const msg = isMissingSyncRoute
+            ? 'Google sync route (/auth/google-calendar/sync) returned HTTP 404. Restart the backend API server so the latest routes are loaded.'
+            : (syncError.message || 'Could not sync Google Calendar.')
+          setGoogleCalendarNotice({ type: 'error', text: msg })
+          setError(msg)
+        }
+        return null
+      } finally {
+        if (!quiet) {
+          setBusy('')
+        }
+      }
+    }
+    const pendingPromise = runSync()
+    gcalSyncInFlightRef.current = pendingPromise
+    try {
+      return await pendingPromise
+    } finally {
+      if (gcalSyncInFlightRef.current === pendingPromise) {
+        gcalSyncInFlightRef.current = null
+      }
+    }
+  }, [])
+
+  const runBackgroundGoogleSync = useEffectEvent(() => {
+    void executeGoogleCalendarSync({ force: false, quiet: true })
+  })
+
+  const isGoogleCalendarConnected = Boolean(currentUser && googleCalendarStatus?.connected)
+  const activeUserId = currentUser?.id ?? null
+  useEffect(() => {
+    if (!isGoogleCalendarConnected || !activeUserId) return undefined
+    if (gcalWorkspaceSyncedUserRef.current !== activeUserId) {
+      gcalWorkspaceSyncedUserRef.current = activeUserId
+      runBackgroundGoogleSync()
+    }
+    const intervalId = window.setInterval(() => {
+      runBackgroundGoogleSync()
+    }, 10 * 60 * 1000)
+    return () => window.clearInterval(intervalId)
+  }, [isGoogleCalendarConnected, activeUserId])
+
+  const handleDisconnectGoogleCalendar = async () => {
+    setGoogleCalendarNotice(null)
+    await runAction('google_calendar', async () => {
+      const updatedStatus = await api.disconnectGoogleCalendar()
+      setGoogleCalendarStatus(updatedStatus)
+      const [nextTasks, nextHistory, nextSchedule, nextBlocks] = await Promise.all([
+        api.getTasks().catch(() => null),
+        api.getTaskHistory().catch(() => null),
+        api.getSchedule(),
+        api.getTimeBlocks().catch(() => null),
+      ])
+      if (nextTasks) setTasks(nextTasks)
+      if (nextHistory?.history) setTaskHistory(nextHistory.history)
+      setScheduleData(nextSchedule)
+      if (nextBlocks) setTimeBlocks(nextBlocks)
+      setGoogleCalendarNotice({ type: 'success', text: 'Google Calendar disconnected.' })
+      setStatusMessage('Google Calendar disconnected.')
+    })
+  }
+
+  const handleSyncGoogleCalendarNow = async () => {
+    await executeGoogleCalendarSync({ force: true, quiet: false })
+  }
+
   const runAction = async (key, action) => {
     setBusy(key)
     setError('')
     try {
-      await action()
+      const result = await action()
+      return { success: true, result }
     } catch (actionError) {
       setError(actionError.message)
       setStatusMessage('That action could not be completed.')
+      return { success: false, error: actionError.message }
     } finally {
       setBusy('')
     }
@@ -601,6 +786,10 @@ function App() {
     const dur = Number(taskForm.duration)
     if (!Number.isFinite(dur) || dur <= 0) {
       setError('Duration must be greater than 0 minutes.')
+      return
+    }
+    if (taskForm.deadline && taskForm.deadline < pageDate) {
+      setError('Task deadline cannot be in the past.')
       return
     }
     if (taskForm.notes && taskForm.notes.length > 500) {
@@ -641,6 +830,7 @@ function App() {
       difficulty: task.difficulty,
       duration: task.duration,
       importance: task.importance,
+      task_mode: task.task_mode || 'active',
       deadline: editSeries && task.series_id
         ? task.recurrence_first_deadline || ''
         : task.deadline || '',
@@ -672,6 +862,10 @@ function App() {
       setError('Duration must be greater than 0 minutes.')
       return
     }
+    if (editTaskForm.deadline && editTaskForm.deadline < pageDate) {
+      setError('Task deadline cannot be in the past.')
+      return
+    }
     if (editTaskForm.notes && editTaskForm.notes.length > 500) {
       setError('Task notes must not exceed 500 characters.')
       return
@@ -683,6 +877,7 @@ function App() {
         difficulty: Number(editTaskForm.difficulty),
         duration: dur,
         importance: Number(editTaskForm.importance),
+        task_mode: editTaskForm.task_mode || 'active',
         deadline: editTaskForm.deadline || null,
         notes: editTaskForm.notes ? editTaskForm.notes.trim() : null,
         recurrence: editingSeries || editTaskForm.repeat_enabled
@@ -716,6 +911,7 @@ function App() {
           duration: freshItem?.duration ?? payload.duration,
           difficulty: payload.difficulty,
           importance: payload.importance,
+          task_mode: payload.task_mode,
           deadline: payload.deadline,
         }))
       }
@@ -1032,8 +1228,16 @@ function App() {
 
   const handleSettingsSubmit = async (event) => {
     event.preventDefault()
+    if (settingsDraft.start_of_day < '00:00' || settingsDraft.start_of_day > '16:59') {
+      setError('Choose a start-of-day time between 00:00 and 16:59.')
+      return
+    }
     if (settingsDraft.end_of_day < '17:00' || settingsDraft.end_of_day > '23:59') {
       setError('Choose an end-of-day time between 17:00 and 23:59.')
+      return
+    }
+    if (settingsDraft.start_of_day >= settingsDraft.end_of_day) {
+      setError('Start of day must be earlier than the planning cutoff.')
       return
     }
     if (
@@ -1048,9 +1252,12 @@ function App() {
     await runAction('settings', async () => {
       const result = await api.updateSettings(settingsDraft)
       const nextSettings = {
+        start_of_day: result.start_of_day || defaultSettings.start_of_day,
         end_of_day: result.end_of_day,
         continuous_work_minutes: result.continuous_work_minutes,
         recovery_break_minutes: result.recovery_break_minutes,
+        email_reminders: result.email_reminders ?? false,
+        timezone: result.timezone || 'UTC',
       }
       setSettings(nextSettings)
       setSettingsDraft(nextSettings)
@@ -1099,6 +1306,10 @@ function App() {
       const ratingVal = feedbackForm.rating ? parseInt(feedbackForm.rating, 10) : null
       const onTimeVal = feedbackForm.on_time === 'yes' ? true : feedbackForm.on_time === 'no' ? false : null
 
+      const matchedSlot = horizonDays
+        .flatMap((day) => day.schedule || [])
+        .find((item) => item.type === 'task' && item.task_id === selectedFeedbackTask.id)
+
       const result = await api.submitFeedback({
         task_name: selectedFeedbackTask.name,
         task_id: selectedFeedbackTask.id,
@@ -1114,6 +1325,7 @@ function App() {
         difficulty_feedback: feedbackForm.difficulty_feedback,
         timing_feedback: feedbackForm.timing_feedback,
         energy_impact: feedbackForm.energy_impact || null,
+        scheduled_start_time: matchedSlot?.start_time || null,
       })
       setFeedbackForm({
         taskId: '',
@@ -1213,13 +1425,28 @@ function App() {
     const targetDate = explicitParams?.date ?? rescheduleForm.date
     const targetStartTime = explicitParams?.start_time ?? rescheduleForm.start_time
     if (!taskId) return
-    await runAction('reschedule', async () => {
+    return runAction('reschedule', async () => {
       const result = await api.rescheduleTask(taskId, {
         date: targetDate,
         start_time: targetStartTime,
+        ...(explicitParams?.move_scope === 'section' ? {
+          move_scope: 'section',
+          section_index: explicitParams.section_index,
+          source_date: explicitParams.source_date,
+          source_start_time: explicitParams.source_start_time,
+        } : {}),
       })
       setStatusMessage(result.message)
       setSelectedTaskDetails(null)
+      await refreshDashboard()
+    })
+  }
+
+  const handleUnlockTaskPlacement = async (taskId) => {
+    await runAction('reschedule', async () => {
+      const result = await api.unlockTaskPlacement(taskId)
+      setSelectedTaskDetails(null)
+      setStatusMessage(result.message)
       await refreshDashboard()
     })
   }
@@ -1305,6 +1532,12 @@ function App() {
     setDragOverDate(null)
   }
 
+  const startOfDayMinutes = timeToMinutes(settings.start_of_day || defaultSettings.start_of_day)
+  const cutoffMinutes = timeToMinutes(settings.end_of_day || defaultSettings.end_of_day)
+  const calendarGridStartHour = Math.min(DEFAULT_GRID_START_HOUR, Math.floor(startOfDayMinutes / 60))
+  const calendarGridEndHour = Math.max(DEFAULT_GRID_END_HOUR, Math.ceil(cutoffMinutes / 60))
+  const calendarGridHeight = (calendarGridEndHour - calendarGridStartHour) * 60 * PIXELS_PER_MINUTE
+
   const handleDrop = async (event, targetDate) => {
     event.preventDefault()
     setDragOverDate(null)
@@ -1321,13 +1554,16 @@ function App() {
 
     const rect = event.currentTarget.getBoundingClientRect()
     const offsetY = Math.max(0, event.clientY - rect.top)
-    const minuteFrom7am = Math.min(GRID_HEIGHT, offsetY)
-    const rawMinutes = GRID_START_HOUR * 60 + minuteFrom7am
+    const minuteFromGridStart = Math.min(calendarGridHeight, offsetY)
+    const rawMinutes = calendarGridStartHour * 60 + minuteFromGridStart
     // 15-minute snap
     const snappedMinutes = Math.floor(rawMinutes / 15) * 15
-    const duration = taskToMove.duration || 60
-    const maxStart = GRID_END_HOUR * 60 - duration
-    const clampedMinutes = Math.max(GRID_START_HOUR * 60, Math.min(snappedMinutes, maxStart))
+    const duration = taskToMove.total_duration || taskToMove.duration || 60
+    const continuousLimit = Number(settings.continuous_work_minutes) || 90
+    const recoveryBreak = Number(settings.recovery_break_minutes) || 15
+    const elapsedDuration = duration + Math.max(0, Math.ceil(duration / continuousLimit) - 1) * recoveryBreak
+    const maxStart = Math.min(cutoffMinutes, calendarGridEndHour * 60) - elapsedDuration
+    const clampedMinutes = Math.max(startOfDayMinutes, Math.min(snappedMinutes, maxStart))
     const start_time = minutesToTime(clampedMinutes)
 
     await runAction('reschedule', async () => {
@@ -1340,8 +1576,8 @@ function App() {
     })
   }
 
-  const cutoffMinutes = timeToMinutes(settings.end_of_day)
-  const cutoffTop = (cutoffMinutes - GRID_START_HOUR * 60) * PIXELS_PER_MINUTE
+  const startOfDayTop = (startOfDayMinutes - calendarGridStartHour * 60) * PIXELS_PER_MINUTE
+  const cutoffTop = (cutoffMinutes - calendarGridStartHour * 60) * PIXELS_PER_MINUTE
 
   if (authLoading) {
     return (
@@ -1601,6 +1837,7 @@ function App() {
               rescheduleForm={rescheduleForm}
               setRescheduleForm={setRescheduleForm}
               handleExplicitReschedule={handleExplicitReschedule}
+              onUnlockTaskPlacement={handleUnlockTaskPlacement}
               handleToggleTaskCompletion={handleToggleTaskCompletion}
               handleOpenEdit={handleOpenEdit}
               draggedTask={draggedTask}
@@ -1624,8 +1861,13 @@ function App() {
               busy={busy}
               error={error}
               statusMessage={statusMessage}
+              gridStartHour={calendarGridStartHour}
+              gridEndHour={calendarGridEndHour}
+              startOfDayMinutes={startOfDayMinutes}
+              startOfDayTop={startOfDayTop}
               cutoffMinutes={cutoffMinutes}
               cutoffTop={cutoffTop}
+              boundaryConflicts={scheduleData?.boundary_conflicts || []}
             />
           )}
           {activePage === 'tasks' && (
@@ -1740,6 +1982,11 @@ function App() {
               currentUser={currentUser}
               onSaveProfilePicture={handleProfilePictureSave}
               onRemoveProfilePicture={handleProfilePictureRemove}
+              googleCalendarStatus={googleCalendarStatus}
+              googleCalendarNotice={googleCalendarNotice}
+              onConnectGoogleCalendar={handleConnectGoogleCalendar}
+              onSyncGoogleCalendar={handleSyncGoogleCalendarNow}
+              onDisconnectGoogleCalendar={handleDisconnectGoogleCalendar}
               onLogout={handleLogout}
               busy={busy}
               error={error}
@@ -1808,6 +2055,17 @@ function App() {
                   />
                 </label>
               </div>
+
+              <label className="field-label">
+                Task style
+                <select
+                  value={editTaskForm.task_mode || 'active'}
+                  onChange={(e) => setEditTaskForm({ ...editTaskForm, task_mode: e.target.value })}
+                >
+                  <option value="active">Active — needs focused attention</option>
+                  <option value="passive">Passive — can run alongside one light task</option>
+                </select>
+              </label>
               <div className="modal-actions">
                 <button
                   className="button button-primary"
@@ -1945,6 +2203,7 @@ function App() {
                   Deadline <span className="input-unit">optional</span>
                   <input
                     type="date"
+                    min={pageDate}
                     value={editTaskForm.deadline}
                     onChange={(e) => setEditTaskForm({ ...editTaskForm, deadline: e.target.value })}
                   />
@@ -1958,6 +2217,7 @@ function App() {
                     type="range"
                     min="1"
                     max="5"
+                    step="1"
                     value={editTaskForm.difficulty}
                     onChange={(e) => setEditTaskForm({ ...editTaskForm, difficulty: Number(e.target.value) })}
                   />
@@ -1969,6 +2229,7 @@ function App() {
                     type="range"
                     min="1"
                     max="5"
+                    step="1"
                     value={editTaskForm.importance}
                     onChange={(e) => setEditTaskForm({ ...editTaskForm, importance: Number(e.target.value) })}
                   />
@@ -1998,6 +2259,7 @@ function App() {
                   setForm={setEditTaskForm}
                   disabled={Boolean(busy)}
                   locked={editingSeries}
+                  minDate={pageDate}
                 />
               )}
               <div className="modal-actions">

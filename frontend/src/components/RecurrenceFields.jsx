@@ -20,7 +20,7 @@ const DEFAULT_RULE = {
   max_occurrences: '',
 }
 
-export function RecurrenceFields({ form, setForm, disabled = false, locked = false }) {
+export function RecurrenceFields({ form, setForm, disabled = false, locked = false, minDate = '' }) {
   const rule = { ...DEFAULT_RULE, ...(form.recurrence || {}) }
   const updateRule = (changes) => setForm((current) => ({
     ...current,
@@ -140,6 +140,7 @@ export function RecurrenceFields({ form, setForm, disabled = false, locked = fal
               End date
               <input
                 type="date"
+                  min={minDate}
                 required
                 value={rule.end_date || ''}
                 onChange={(event) => updateRule({ end_date: event.target.value || null })}

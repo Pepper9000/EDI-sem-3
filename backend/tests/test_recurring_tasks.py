@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 import main
 from main import app
-from models.schemas import Availability, TaskRecurrence
+from models.schemas import Availability, TaskRecurrence, TimeBlock
 from routes import tasks as task_routes
 from services import auth, db, scheduler, state as state_module
 from services.recurrence import occurrence_index
@@ -616,6 +616,16 @@ def test_insufficient_daily_capacity_reports_all_recurring_work_as_unscheduled(r
     user_id, headers = _create_user_headers(test_db, "insufficient_daily_capacity")
     db.add_availability(
         Availability(date=FIXED_DATE, start_time="09:00", end_time="11:00"),
+        user_id=user_id,
+        db_path=test_db,
+    )
+    db.add_time_block(
+        TimeBlock(date=FIXED_DATE, start_time="06:00", end_time="09:00", type="busy"),
+        user_id=user_id,
+        db_path=test_db,
+    )
+    db.add_time_block(
+        TimeBlock(date=FIXED_DATE, start_time="11:00", end_time="22:00", type="busy"),
         user_id=user_id,
         db_path=test_db,
     )

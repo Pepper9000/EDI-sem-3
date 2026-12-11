@@ -1,5 +1,7 @@
 import logging
 import os
+import threading
+import time
 from datetime import timedelta
 from pathlib import Path
 
@@ -12,6 +14,7 @@ from routes.auth import router as auth_router
 from routes.availability import router as availability_router
 from routes.energy import router as energy_router
 from routes.feedback import router as feedback_router
+from routes.google_calendar import router as google_calendar_router
 from routes.readiness import router as readiness_router
 from routes.settings import router as settings_router
 from routes.tasks import router as tasks_router
@@ -19,11 +22,13 @@ from services import auth
 from services import db
 from services.limiter import limiter, rate_limit_exceeded_handler
 from services.scheduler import _local_now, generate_schedule_payload
+from services.reminders import process_due_reminders
 from services.state import UserState, get_user_state
 from slowapi.errors import RateLimitExceeded
 
 app = FastAPI(title="Chronos", version="1.0.0")
 logger = logging.getLogger(__name__)
+_reminder_worker_started = False
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
 
@@ -53,12 +58,31 @@ app.add_middleware(
 )
 
 app.include_router(auth_router)
+app.include_router(google_calendar_router)
 app.include_router(tasks_router)
 app.include_router(energy_router)
 app.include_router(readiness_router)
 app.include_router(feedback_router)
 app.include_router(availability_router)
 app.include_router(settings_router)
+
+
+@app.on_event("startup")
+def start_task_reminder_worker():
+    global _reminder_worker_started
+    if _reminder_worker_started:
+        return
+    _reminder_worker_started = True
+
+    def run_worker():
+        while True:
+            try:
+                process_due_reminders()
+            except Exception:
+                logger.exception("Task reminder worker iteration failed")
+            time.sleep(60)
+
+    threading.Thread(target=run_worker, name="task-reminder-worker", daemon=True).start()
 
 
 @app.get("/health")
@@ -72,6 +96,16 @@ if frontend_assets.is_dir():
 
 
 @app.get("/")
+@app.get("/overview")
+@app.get("/today")
+@app.get("/calendar")
+@app.get("/tasks")
+@app.get("/history")
+@app.get("/availability")
+@app.get("/readiness")
+@app.get("/feedback")
+@app.get("/insights")
+@app.get("/settings")
 def home():
     frontend_index = frontend_dist / "index.html"
     if frontend_index.is_file():

@@ -897,8 +897,12 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 
 .slider-row input[type="range"] {
   flex: 1;
-  min-width: 0;
-  width: 100%;
+  min-width: 38px;
+  width: calc(100% - 14px);
+  max-width: 100%;
+  margin-inline: 7px;
+  box-sizing: border-box;
+  touch-action: pan-y;
   accent-color: var(--primary);
 }
 
@@ -908,6 +912,16 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   color: var(--text);
   min-width: 45px;
   text-align: right;
+}
+
+.edit-task-form input[type="range"] {
+  display: block;
+  width: calc(100% - 14px);
+  max-width: 100%;
+  min-width: 38px;
+  box-sizing: border-box;
+  margin-inline: 7px;
+  accent-color: var(--primary);
 }
 
 .choice-row {
@@ -1537,6 +1551,27 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   pointer-events: none;
 }
 
+.calendar-start-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--teal);
+  z-index: 10;
+}
+
+.start-tag {
+  position: absolute;
+  right: 4px;
+  top: -9px;
+  background: var(--teal);
+  color: #FFFFFF;
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+
 .calendar-cutoff-line {
   position: absolute;
   left: 0;
@@ -2117,9 +2152,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
    ========================================================================== */
 
 .unified-time-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+  align-items: start;
+  justify-content: stretch;
   margin-bottom: 20px;
   gap: 16px;
   flex-wrap: wrap;
@@ -2127,7 +2163,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 
 .time-header-titles {
   flex: 1;
-  min-width: 280px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .time-header-actions {
@@ -2135,10 +2172,23 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+  justify-content: flex-end;
+}
+
+.time-header-titles h2 {
+  max-width: 100%;
+  font-size: clamp(1.05rem, 2vw, 1.45rem);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
 }
 
 .horizon-status-pill {
   display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 6px 12px;
@@ -2157,23 +2207,122 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .horizon-status-pill strong {
   color: var(--text);
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 .unified-add-time-panel {
   margin-bottom: 24px;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  overflow: visible;
   border: 2px solid var(--teal);
   background: var(--card);
   box-shadow: var(--shadow-md);
 }
 
+.unified-add-time-panel > *,
+.unified-add-time-panel .panel-heading,
+.unified-add-time-panel .form-stack,
+.unified-add-time-panel .step-group,
+.unified-add-time-panel .two-fields,
+.unified-add-time-panel .field-label {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.unified-add-time-panel .panel-heading > div,
+.unified-add-time-panel .panel-heading h2 {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.unified-add-time-panel .panel-heading {
+  align-items: flex-start;
+}
+
+.unified-add-time-panel input,
+.unified-add-time-panel select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.unified-add-time-panel .mode-toggle-group {
+  display: flex;
+  flex-wrap: wrap;
+  width: 100%;
+  max-width: 100%;
+}
+
+.unified-add-time-panel .mode-toggle-group .toggle-btn {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.unified-add-time-panel .type-icon {
+  flex: 0 0 auto;
+}
+
+.unified-add-time-panel .type-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.unified-add-time-panel .unified-summary-pill {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.move-preview {
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--elevated);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.move-preview ul {
+  display: grid;
+  gap: 5px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.move-preview li {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  overflow-wrap: anywhere;
+}
+
+.move-preview li.is-break {
+  color: var(--teal);
+}
+
+.move-preview p {
+  margin: 8px 0 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
 .unified-type-selector {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
 
 .type-select-btn {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 12px;
   padding: 12px 14px;
@@ -2182,6 +2331,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   background: var(--surface);
   cursor: pointer;
   text-align: left;
+  overflow-wrap: anywhere;
   transition: all 0.15s ease;
 }
 
@@ -2205,11 +2355,14 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 
 .type-meta strong {
   display: block;
+  overflow-wrap: anywhere;
   font-size: 13px;
   color: var(--text);
 }
 
 .type-meta span {
+  display: block;
+  overflow-wrap: anywhere;
   font-size: 11px;
   color: var(--muted);
 }
@@ -3163,7 +3316,34 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
     align-items: flex-start;
   }
 }
+@media (max-width: 900px) {
+  .unified-time-header {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: flex-start;
+  }
+
+  .time-header-titles,
+  .time-header-actions {
+    width: 100%;
+  }
+
+  .time-header-titles h2 {
+    font-size: 1.12rem;
+    overflow-wrap: anywhere;
+  }
+
+  .time-header-actions {
+    justify-content: space-between;
+    align-items: flex-start;
+  }
+}
+
 @media (max-width: 600px) {
+
+  .unified-type-selector {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .two-fields {
     grid-template-columns: minmax(0, 1fr);
   }

@@ -156,7 +156,9 @@ async function request(path, options = {}) {
         onAuthErrorCallback()
       }
     }
-    throw new Error(describeError(payload, response.status))
+    const httpErr = new Error(describeError(payload, response.status))
+    httpErr.status = response.status
+    throw httpErr
   }
 
   return payload
@@ -231,10 +233,11 @@ const api = {
   getMlStatus: () => request('/ml-status'),
   getMlEvaluation: () => request('/ml/evaluation'),
   getProductivityInsights: () => request('/productivity-insights'),
-  rescheduleTask: (taskId, { date, start_time }) => request(`/tasks/${taskId}/reschedule`, {
+  rescheduleTask: (taskId, { date, start_time, move_scope, section_index, source_date, source_start_time }) => request(`/tasks/${taskId}/reschedule`, {
     method: 'POST',
-    body: JSON.stringify({ date, start_time }),
+    body: JSON.stringify({ date, start_time, move_scope, section_index, source_date, source_start_time }),
   }),
+  unlockTaskPlacement: (taskId) => request(`/tasks/${taskId}/reschedule`, { method: 'DELETE' }),
   previewWeeklyAvailability: (payload) => request('/availability/weekly/preview', {
     method: 'POST',
     body: JSON.stringify(payload),
@@ -285,6 +288,16 @@ const api = {
     body: JSON.stringify({ image_data: imageData }),
   }),
   deleteProfilePicture: () => request('/auth/profile-picture', { method: 'DELETE' }),
+  getGoogleCalendarStatus: () => request('/auth/google-calendar/status'),
+  startGoogleCalendarAuth: (returnOrigin) => request('/auth/google-calendar/authorize', {
+    method: 'POST',
+    body: JSON.stringify({ return_origin: returnOrigin || null }),
+  }),
+  syncGoogleCalendar: ({ force = true } = {}) => request('/auth/google-calendar/sync', {
+    method: 'POST',
+    body: JSON.stringify({ force }),
+  }),
+  disconnectGoogleCalendar: () => request('/auth/google-calendar', { method: 'DELETE' }),
   getHealth: () => request('/health'),
 }
 

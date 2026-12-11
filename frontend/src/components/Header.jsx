@@ -35,7 +35,7 @@ export function Header({
     today: { title: "Today's Briefing", eyebrow: 'DAILY OVERVIEW' },
     calendar: { title: '7-Day Calendar', eyebrow: 'SCHEDULE & TIME TRACKS' },
     tasks: { title: 'Tasks & History', eyebrow: 'TASK MANAGEMENT' },
-    availability: { title: 'Time & Availability', eyebrow: 'HOURS & BUSY COMMITMENTS' },
+    availability: { title: 'Preferred Hours & Busy', eyebrow: 'SOFT PREFERENCES & HARD COMMITMENTS' },
     readiness: { title: 'Daily Readiness', eyebrow: 'ENERGY & SLEEP LOG' },
     insights: { title: 'Productivity Insights', eyebrow: 'PERFORMANCE & ANALYTICS' },
     feedback: { title: 'Task Feedback', eyebrow: 'OUTCOMES & RATINGS' },
@@ -44,6 +44,7 @@ export function Header({
 
   const currentMeta = pageTitles[activePage] || { title: 'DayPlan', eyebrow: 'ADAPTIVE PLANNER' }
   const username = currentUser?.username || 'User'
+  const userEmail = currentUser?.email || null
   const userInitial = username.charAt(0).toUpperCase()
   const avatarSrc = currentUser?.profile_picture || null
 
@@ -225,6 +226,9 @@ export function Header({
                   </span>
                   <div className="dropdown-identity-text">
                     <strong className="dropdown-username">{username}</strong>
+                    <span className="dropdown-email" title={userEmail || undefined}>
+                      {userEmail || 'No email on account'}
+                    </span>
                     <span className="dropdown-role">Standard Account</span>
                   </div>
                 </div>

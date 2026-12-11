@@ -10,7 +10,9 @@ from fastapi import Depends, Header, HTTPException, Request, status
 
 from models.schemas import (
     DEFAULT_CONTINUOUS_WORK_MINUTES,
+    DEFAULT_END_OF_DAY,
     DEFAULT_RECOVERY_BREAK_MINUTES,
+    DEFAULT_START_OF_DAY,
     Availability,
     DailyCheckIn,
     Feedback,
@@ -27,12 +29,16 @@ class UserState:
     db_path: Path
     tasks: list[Task] = field(default_factory=list)
     manual_placements: dict[int, dict] = field(default_factory=dict)
+    manual_section_placements: list[dict] = field(default_factory=list)
     availability_windows: list[Availability] = field(default_factory=list)
     time_blocks: list[TimeBlock] = field(default_factory=list)
+    external_busy_blocks: list[TimeBlock] = field(default_factory=list)
+    external_tasks: list[Task] = field(default_factory=list)
     recurring_busy_rules: list[dict] = field(default_factory=list)
     recurring_busy_exceptions: set[tuple[int, str]] = field(default_factory=set)
     current_energy: int = 3
-    end_of_day: str = "22:00"
+    start_of_day: str = DEFAULT_START_OF_DAY
+    end_of_day: str = DEFAULT_END_OF_DAY
     continuous_work_minutes: int = DEFAULT_CONTINUOUS_WORK_MINUTES
     recovery_break_minutes: int = DEFAULT_RECOVERY_BREAK_MINUTES
     wearable_data: WearableData | None = None
@@ -55,12 +61,16 @@ class UserState:
             db_path=target_path,
             tasks=data["tasks"],
             manual_placements=data["manual_placements"],
+            manual_section_placements=data.get("manual_section_placements", []),
             availability_windows=data["availability"],
             time_blocks=data["time_blocks"],
+            external_busy_blocks=data.get("external_busy_blocks", []),
+            external_tasks=data.get("external_tasks", []),
             recurring_busy_rules=data.get("recurring_busy_rules", []),
             recurring_busy_exceptions=set(data.get("recurring_busy_exceptions", set())),
             current_energy=current_energy,
-            end_of_day=data["settings"]["end_of_day"],
+            start_of_day=data["settings"].get("start_of_day", DEFAULT_START_OF_DAY),
+            end_of_day=data["settings"].get("end_of_day", DEFAULT_END_OF_DAY),
             continuous_work_minutes=data["settings"]["continuous_work_minutes"],
             recovery_break_minutes=data["settings"]["recovery_break_minutes"],
             wearable_data=data["settings"]["wearable_data"],
@@ -166,23 +176,55 @@ class UserState:
         self.availability_windows.append(window)
         return True
 
+    def _reserved_external_intervals_for_date(self, schedule_date: date) -> list[tuple[int, int]]:
+        """Return minute intervals reserved by Google busy blocks and fixed-time imported tasks."""
+        intervals = [
+            (self.time_to_minutes(block.start_time), self.time_to_minutes(block.end_time))
+            for block in self.get_effective_time_blocks_for_date(schedule_date)
+            if block.type == "busy"
+        ]
+        for ext_task in self.external_tasks:
+            if (
+                not ext_task.completed
+                and ext_task.time_precision == "fixed_time"
+                and ext_task.scheduled_date == schedule_date
+                and ext_task.scheduled_start_time
+                and ext_task.scheduled_end_time
+            ):
+                s_min = self.time_to_minutes(ext_task.scheduled_start_time)
+                e_min = self.time_to_minutes(ext_task.scheduled_end_time)
+                if e_min > s_min:
+                    intervals.append((s_min, e_min))
+        return intervals
+
     def conflicts_with_busy(self, start: int, end: int, schedule_date: date) -> bool:
-        for block in self.get_effective_time_blocks_for_date(schedule_date):
-            if block.type != "busy":
-                continue
-            block_start = self.time_to_minutes(block.start_time)
-            block_end = self.time_to_minutes(block.end_time)
+        for block_start, block_end in self._reserved_external_intervals_for_date(schedule_date):
             if start < block_end and end > block_start:
                 return True
         return False
 
+    def get_waking_day_bounds(self) -> tuple[int, int]:
+        """Return validated (start_of_day_min, cutoff_min) bounds for a planning day."""
+        try:
+            day_start = self.time_to_minutes(self.start_of_day)
+        except Exception:
+            day_start = self.time_to_minutes(DEFAULT_START_OF_DAY)
+        try:
+            cutoff = self.time_to_minutes(self.end_of_day)
+        except Exception:
+            cutoff = self.time_to_minutes(DEFAULT_END_OF_DAY)
+        if day_start >= cutoff:
+            return self.time_to_minutes(DEFAULT_START_OF_DAY), self.time_to_minutes(DEFAULT_END_OF_DAY)
+        return day_start, cutoff
+
     def get_merged_availability_intervals(self, schedule_date: date) -> list[tuple[int, int]]:
-        cutoff = self.time_to_minutes(self.end_of_day)
+        """Return merged preferred-hours windows on schedule_date clipped to waking bounds."""
+        day_start, cutoff = self.get_waking_day_bounds()
         intervals: list[tuple[int, int]] = []
         for window in self.availability_windows:
             if window.date != schedule_date:
                 continue
-            start = self.time_to_minutes(window.start_time)
+            start = max(self.time_to_minutes(window.start_time), day_start)
             end = min(self.time_to_minutes(window.end_time), cutoff)
             if start < end:
                 intervals.append((start, end))
@@ -197,6 +239,22 @@ class UserState:
             else:
                 merged.append((start, end))
         return merged
+
+    def interval_preference_overlap(self, start: int, end: int, schedule_date: date) -> float:
+        """Return the fraction [0.0, 1.0] of [start, end) falling inside Preferred Hours."""
+        dur = end - start
+        if dur <= 0:
+            return 0.0
+        preferred = self.get_merged_availability_intervals(schedule_date)
+        if not preferred:
+            return 0.0
+        covered = 0
+        for p_start, p_end in preferred:
+            overlap_start = max(start, p_start)
+            overlap_end = min(end, p_end)
+            if overlap_end > overlap_start:
+                covered += overlap_end - overlap_start
+        return min(1.0, covered / dur)
 
     def get_effective_time_blocks(self, horizon_dates: list[date] | None = None) -> list[TimeBlock]:
         if horizon_dates is None:
@@ -230,6 +288,10 @@ class UserState:
                                 recurring_rule_id=rule.get("id"),
                             )
                         )
+        horizon_set = set(horizon_dates)
+        for ext_block in self.external_busy_blocks:
+            if ext_block.date in horizon_set:
+                result.append(ext_block)
         result.sort(key=lambda b: (b.date, b.start_time))
         return result
 
@@ -258,19 +320,19 @@ class UserState:
                             recurring_rule_id=rule.get("id"),
                         )
                     )
+        for ext_block in self.external_busy_blocks:
+            if ext_block.date == target_date:
+                blocks_for_date.append(ext_block)
         blocks_for_date.sort(key=lambda b: b.start_time)
         return blocks_for_date
 
     def get_free_intervals(self, schedule_date: date) -> list[tuple[int, int]]:
-        merged_availability = self.get_merged_availability_intervals(schedule_date)
-        if not merged_availability:
+        """Return schedulable intervals across [start_of_day, end_of_day) minus busy/external blocks."""
+        day_start, cutoff = self.get_waking_day_bounds()
+        if day_start >= cutoff:
             return []
 
-        raw_busy = [
-            (self.time_to_minutes(block.start_time), self.time_to_minutes(block.end_time))
-            for block in self.get_effective_time_blocks_for_date(schedule_date)
-            if block.type == "busy"
-        ]
+        raw_busy = self._reserved_external_intervals_for_date(schedule_date)
         merged_busy: list[tuple[int, int]] = []
         for start, end in sorted(raw_busy):
             if start >= end:
@@ -281,18 +343,17 @@ class UserState:
                 merged_busy.append((start, end))
 
         free_intervals: list[tuple[int, int]] = []
-        for win_start, win_end in merged_availability:
-            cursor = win_start
-            for b_start, b_end in merged_busy:
-                if b_end <= cursor or b_start >= win_end:
-                    continue
-                if b_start > cursor:
-                    free_intervals.append((cursor, min(b_start, win_end)))
-                cursor = max(cursor, min(b_end, win_end))
-                if cursor >= win_end:
-                    break
-            if cursor < win_end:
-                free_intervals.append((cursor, win_end))
+        cursor = day_start
+        for b_start, b_end in merged_busy:
+            if b_end <= cursor or b_start >= cutoff:
+                continue
+            if b_start > cursor:
+                free_intervals.append((cursor, min(b_start, cutoff)))
+            cursor = max(cursor, min(b_end, cutoff))
+            if cursor >= cutoff:
+                break
+        if cursor < cutoff:
+            free_intervals.append((cursor, cutoff))
 
         return free_intervals
 

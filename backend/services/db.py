@@ -8,7 +8,9 @@ from uuid import NAMESPACE_URL, uuid5
 
 from models.schemas import (
     DEFAULT_CONTINUOUS_WORK_MINUTES,
+    DEFAULT_END_OF_DAY,
     DEFAULT_RECOVERY_BREAK_MINUTES,
+    DEFAULT_START_OF_DAY,
     Availability,
     DailyCheckIn,
     Feedback,
@@ -17,6 +19,28 @@ from models.schemas import (
     TimeBlock,
     WearableData,
 )
+
+
+def _sanitize_day_bounds(raw_start: Any, raw_end: Any) -> tuple[str, str]:
+    start_val = DEFAULT_START_OF_DAY
+    end_val = DEFAULT_END_OF_DAY
+    if isinstance(raw_start, str):
+        try:
+            parsed_s = dt_time.fromisoformat(raw_start)
+            if parsed_s.strftime("%H:%M") == raw_start and raw_start <= "16:59":
+                start_val = raw_start
+        except ValueError:
+            pass
+    if isinstance(raw_end, str):
+        try:
+            parsed_e = dt_time.fromisoformat(raw_end)
+            if parsed_e.strftime("%H:%M") == raw_end and raw_end >= "17:00":
+                end_val = raw_end
+        except ValueError:
+            pass
+    if start_val >= end_val:
+        return DEFAULT_START_OF_DAY, DEFAULT_END_OF_DAY
+    return start_val, end_val
 from services.recurrence import occurrence_dates, occurrence_index
 
 LEGACY_OWNER_ID = 1
@@ -393,6 +417,8 @@ def init_db(db_path: Path | str | None = None) -> None:
                 conn.execute(
                     "ALTER TABLE tasks ADD COLUMN occurrence_status TEXT NOT NULL DEFAULT 'active';"
                 )
+            if "task_mode" not in task_cols:
+                conn.execute("ALTER TABLE tasks ADD COLUMN task_mode TEXT NOT NULL DEFAULT 'active';")
 
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS manual_placements (
@@ -437,6 +463,37 @@ def init_db(db_path: Path | str | None = None) -> None:
                 "ON tasks(occurrence_id) WHERE occurrence_id IS NOT NULL;"
             )
             conn.execute("CREATE INDEX IF NOT EXISTS idx_recurrence_series_user_active ON recurrence_series(user_id, active);")
+            series_cols = {row["name"] for row in conn.execute("PRAGMA table_info(recurrence_series)").fetchall()}
+            if "template_task_mode" not in series_cols:
+                conn.execute("ALTER TABLE recurrence_series ADD COLUMN template_task_mode TEXT NOT NULL DEFAULT 'active';")
+
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS task_reminder_deliveries (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    task_id INTEGER NOT NULL,
+                    scheduled_date TEXT NOT NULL,
+                    start_time TEXT NOT NULL,
+                    lead_hours INTEGER NOT NULL CHECK(lead_hours IN (1, 3)),
+                    status TEXT NOT NULL CHECK(status IN ('sending', 'sent', 'failed')),
+                    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    UNIQUE(user_id, task_id, scheduled_date, start_time, lead_hours)
+                );
+            """)
+
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS manual_section_placements (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                    section_index INTEGER NOT NULL CHECK(section_index > 0),
+                    source_date TEXT NOT NULL,
+                    source_start_time TEXT NOT NULL,
+                    target_date TEXT NOT NULL,
+                    target_start_time TEXT NOT NULL,
+                    UNIQUE(user_id, task_id, section_index, source_date, source_start_time)
+                );
+            """)
 
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS availability (
@@ -518,6 +575,8 @@ def init_db(db_path: Path | str | None = None) -> None:
             feedback_cols = {row["name"] for row in cursor.fetchall()}
             if "created_at" not in feedback_cols:
                 conn.execute("ALTER TABLE feedback ADD COLUMN created_at TEXT DEFAULT NULL;")
+            if "scheduled_start_time" not in feedback_cols:
+                conn.execute("ALTER TABLE feedback ADD COLUMN scheduled_start_time TEXT DEFAULT NULL;")
 
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS readiness_checkins (
@@ -532,6 +591,93 @@ def init_db(db_path: Path | str | None = None) -> None:
                 );
             """)
 
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS google_oauth_states (
+                    state_hash TEXT PRIMARY KEY,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    return_origin TEXT,
+                    expires_at TEXT NOT NULL,
+                    used_at TEXT DEFAULT NULL,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );
+            """)
+
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS google_calendar_connections (
+                    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                    google_email TEXT NOT NULL,
+                    encrypted_access_token TEXT NOT NULL,
+                    encrypted_refresh_token TEXT NOT NULL,
+                    token_expires_at TEXT,
+                    scopes TEXT NOT NULL,
+                    needs_reauth INTEGER NOT NULL DEFAULT 0,
+                    last_synced_at TEXT DEFAULT NULL,
+                    last_sync_status TEXT DEFAULT NULL,
+                    last_sync_error TEXT DEFAULT NULL,
+                    last_sync_error_code TEXT DEFAULT NULL,
+                    connected_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );
+            """)
+
+            cursor = conn.execute("PRAGMA table_info(google_calendar_connections)")
+            gcal_cols = {row["name"] for row in cursor.fetchall()}
+            if "last_synced_at" not in gcal_cols:
+                conn.execute("ALTER TABLE google_calendar_connections ADD COLUMN last_synced_at TEXT DEFAULT NULL;")
+            if "last_sync_status" not in gcal_cols:
+                conn.execute("ALTER TABLE google_calendar_connections ADD COLUMN last_sync_status TEXT DEFAULT NULL;")
+            if "last_sync_error" not in gcal_cols:
+                conn.execute("ALTER TABLE google_calendar_connections ADD COLUMN last_sync_error TEXT DEFAULT NULL;")
+            if "last_sync_error_code" not in gcal_cols:
+                conn.execute("ALTER TABLE google_calendar_connections ADD COLUMN last_sync_error_code TEXT DEFAULT NULL;")
+
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS google_calendar_busy_intervals (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    google_event_id TEXT DEFAULT NULL,
+                    title TEXT DEFAULT NULL,
+                    event_type TEXT NOT NULL DEFAULT 'busy',
+                    start_utc TEXT NOT NULL,
+                    end_utc TEXT NOT NULL,
+                    date_local TEXT NOT NULL,
+                    start_time_local TEXT NOT NULL,
+                    end_time_local TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'google_calendar',
+                    synced_at TEXT NOT NULL
+                );
+            """)
+
+            cursor = conn.execute("PRAGMA table_info(google_calendar_busy_intervals)")
+            gcal_busy_cols = {row["name"] for row in cursor.fetchall()}
+            if "google_event_id" not in gcal_busy_cols:
+                conn.execute("ALTER TABLE google_calendar_busy_intervals ADD COLUMN google_event_id TEXT DEFAULT NULL;")
+            if "title" not in gcal_busy_cols:
+                conn.execute("ALTER TABLE google_calendar_busy_intervals ADD COLUMN title TEXT DEFAULT NULL;")
+            if "event_type" not in gcal_busy_cols:
+                conn.execute("ALTER TABLE google_calendar_busy_intervals ADD COLUMN event_type TEXT NOT NULL DEFAULT 'busy';")
+
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS google_imported_tasks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    google_task_id TEXT NOT NULL,
+                    google_tasklist_id TEXT NOT NULL DEFAULT '@default',
+                    title TEXT NOT NULL,
+                    notes TEXT DEFAULT NULL,
+                    due_date TEXT DEFAULT NULL,
+                    completed INTEGER NOT NULL DEFAULT 0,
+                    completed_at TEXT DEFAULT NULL,
+                    scheduled_date TEXT DEFAULT NULL,
+                    scheduled_start_time TEXT DEFAULT NULL,
+                    scheduled_end_time TEXT DEFAULT NULL,
+                    time_precision TEXT NOT NULL DEFAULT 'date_only',
+                    updated_at_google TEXT DEFAULT NULL,
+                    synced_at TEXT NOT NULL,
+                    UNIQUE(user_id, google_tasklist_id, google_task_id)
+                );
+            """)
+
             # Ensure indexes exist
             conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_user_id ON tasks(user_id);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_user_completed_at ON tasks(user_id, completed_at);")
@@ -542,6 +688,10 @@ def init_db(db_path: Path | str | None = None) -> None:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_settings_user ON settings(user_id);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_user ON feedback(user_id);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_readiness_user_date ON readiness_checkins(user_id, date);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_google_oauth_states_user ON google_oauth_states(user_id);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_google_oauth_states_expires ON google_oauth_states(expires_at);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_gcal_busy_user_date ON google_calendar_busy_intervals(user_id, date_local);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_gcal_tasks_user ON google_imported_tasks(user_id);")
     finally:
         conn.close()
 
@@ -582,6 +732,7 @@ def _series_values(
         task.duration,
         task.importance,
         task.notes,
+        task.task_mode,
     )
 
 
@@ -606,9 +757,9 @@ def _materialize_series(
             """
             INSERT INTO tasks (
                 user_id, name, difficulty, duration, importance, deadline, completed,
-                completed_at, notes, series_id, occurrence_id, occurrence_date, occurrence_status
+                completed_at, notes, series_id, occurrence_id, occurrence_date, occurrence_status, task_mode
             )
-            VALUES (?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?, ?, 'active')
+            VALUES (?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?, ?, 'active', ?)
             ON CONFLICT(series_id, occurrence_date) WHERE series_id IS NOT NULL DO NOTHING
             """,
             (
@@ -622,6 +773,7 @@ def _materialize_series(
                 series["id"],
                 _occurrence_identifier(series["user_id"], series["id"], occurrence_date),
                 str(occurrence_date),
+                series["template_task_mode"],
             ),
         )
         created += cursor.rowcount
@@ -699,6 +851,7 @@ def _task_from_row(row: sqlite3.Row) -> Task:
         difficulty=row["difficulty"],
         duration=row["duration"],
         importance=row["importance"],
+        task_mode=row["task_mode"] if "task_mode" in row.keys() else "active",
         deadline=date.fromisoformat(row["deadline"]) if row["deadline"] else None,
         completed=bool(row["completed"]),
         completed_at=row["completed_at"],
@@ -857,7 +1010,8 @@ def update_user_credentials(
 
 def init_user_default_settings(user_id: int, db_path: Path | str | None = None) -> None:
     set_setting("current_energy", "3", user_id=user_id, db_path=db_path)
-    set_setting("end_of_day", "22:00", user_id=user_id, db_path=db_path)
+    set_setting("start_of_day", DEFAULT_START_OF_DAY, user_id=user_id, db_path=db_path)
+    set_setting("end_of_day", DEFAULT_END_OF_DAY, user_id=user_id, db_path=db_path)
     set_setting(
         "continuous_work_minutes",
         str(DEFAULT_CONTINUOUS_WORK_MINUTES),
@@ -879,7 +1033,7 @@ def load_all(db_path: Path | str | None = None, user_id: int = LEGACY_OWNER_ID) 
         # Load tasks for user
         cursor = conn.execute(
             """
-            SELECT t.id, t.name, t.difficulty, t.duration, t.importance, t.deadline,
+            SELECT t.id, t.name, t.difficulty, t.duration, t.importance, t.deadline, t.task_mode,
                    t.completed, t.completed_at, t.notes, t.series_id, t.occurrence_id,
                    t.occurrence_date, t.occurrence_status,
                    s.frequency, s.interval_value, s.interval_unit, s.weekdays,
@@ -912,6 +1066,29 @@ def load_all(db_path: Path | str | None = None, user_id: int = LEGACY_OWNER_ID) 
                 "start_time": row["start_time"],
             }
 
+        cursor = conn.execute(
+            """
+            SELECT m.task_id, m.section_index, m.source_date, m.source_start_time,
+                   m.target_date, m.target_start_time
+            FROM manual_section_placements m
+            JOIN tasks t ON m.task_id = t.id AND m.user_id = t.user_id
+            WHERE m.user_id = ? AND t.occurrence_status = 'active'
+            ORDER BY m.id
+            """,
+            (user_id,),
+        )
+        manual_section_placements = [
+            {
+                "task_id": row["task_id"],
+                "section_index": row["section_index"],
+                "source_date": date.fromisoformat(row["source_date"]),
+                "source_start_time": row["source_start_time"],
+                "target_date": date.fromisoformat(row["target_date"]),
+                "target_start_time": row["target_start_time"],
+            }
+            for row in cursor.fetchall()
+        ]
+
         # Load availability for user
         cursor = conn.execute(
             "SELECT date, start_time, end_time FROM availability WHERE user_id = ? ORDER BY date, start_time",
@@ -940,8 +1117,47 @@ def load_all(db_path: Path | str | None = None, user_id: int = LEGACY_OWNER_ID) 
                     start_time=row["start_time"],
                     end_time=row["end_time"],
                     type=row["type"],
+                    source="manual",
                 )
             )
+
+        # Load external Google Calendar busy intervals for user
+        ext_cursor = conn.execute(
+            """
+            SELECT date_local, start_time_local, end_time_local, source, title, event_type, google_event_id
+            FROM google_calendar_busy_intervals
+            WHERE user_id = ?
+            ORDER BY date_local, start_time_local
+            """,
+            (user_id,),
+        )
+        external_busy_blocks: list[TimeBlock] = []
+        for row in ext_cursor.fetchall():
+            external_busy_blocks.append(
+                TimeBlock(
+                    date=date.fromisoformat(row["date_local"]),
+                    start_time=row["start_time_local"],
+                    end_time=row["end_time_local"],
+                    type="busy",
+                    source=row["source"] or "google_calendar",
+                    title=row["title"],
+                    event_type=row["event_type"] or "busy",
+                    google_event_id=row["google_event_id"],
+                )
+            )
+
+        # Load external read-only Google Tasks for user
+        ext_task_cursor = conn.execute(
+            """
+            SELECT id, google_task_id, title, notes, due_date, completed, completed_at,
+                   scheduled_date, scheduled_start_time, scheduled_end_time, time_precision
+            FROM google_imported_tasks
+            WHERE user_id = ?
+            ORDER BY COALESCE(due_date, '9999-12-31'), id
+            """,
+            (user_id,),
+        )
+        external_tasks = [_imported_task_from_row(row) for row in ext_task_cursor.fetchall()]
 
         # Load recurring_busy_blocks for user
         cursor = conn.execute(
@@ -982,9 +1198,14 @@ def load_all(db_path: Path | str | None = None, user_id: int = LEGACY_OWNER_ID) 
         for row in cursor.fetchall():
             settings[row["key"]] = row["value"]
 
+        safe_start_of_day, safe_end_of_day = _sanitize_day_bounds(
+            settings.get("start_of_day", DEFAULT_START_OF_DAY),
+            settings.get("end_of_day", DEFAULT_END_OF_DAY),
+        )
         parsed_settings: dict[str, Any] = {
             "current_energy": int(settings.get("current_energy", 3)),
-            "end_of_day": settings.get("end_of_day", "22:00"),
+            "start_of_day": safe_start_of_day,
+            "end_of_day": safe_end_of_day,
             "continuous_work_minutes": int(
                 settings.get("continuous_work_minutes", DEFAULT_CONTINUOUS_WORK_MINUTES)
             ),
@@ -1004,7 +1225,8 @@ def load_all(db_path: Path | str | None = None, user_id: int = LEGACY_OWNER_ID) 
             """
             SELECT id, task_name, task_id, energy, difficulty, duration,
                    actual_duration, completed, on_time, rating, completion_status,
-                   difficulty_feedback, timing_feedback, energy_impact, importance, created_at
+                   difficulty_feedback, timing_feedback, energy_impact, importance,
+                   scheduled_start_time, created_at
             FROM feedback WHERE user_id = ? ORDER BY id
             """,
             (user_id,),
@@ -1028,6 +1250,7 @@ def load_all(db_path: Path | str | None = None, user_id: int = LEGACY_OWNER_ID) 
                     timing_feedback=row["timing_feedback"],
                     energy_impact=row["energy_impact"],
                     importance=row["importance"],
+                    scheduled_start_time=row["scheduled_start_time"],
                     created_at=row["created_at"],
                 )
             )
@@ -1054,8 +1277,11 @@ def load_all(db_path: Path | str | None = None, user_id: int = LEGACY_OWNER_ID) 
         return {
             "tasks": tasks,
             "manual_placements": manual_placements,
+            "manual_section_placements": manual_section_placements,
             "availability": availability,
             "time_blocks": time_blocks,
+            "external_busy_blocks": external_busy_blocks,
+            "external_tasks": external_tasks,
             "recurring_busy_rules": recurring_busy_rules,
             "recurring_busy_exceptions": recurring_busy_exceptions,
             "settings": parsed_settings,
@@ -1079,8 +1305,8 @@ def add_task(task: Task, user_id: int = LEGACY_OWNER_ID, db_path: Path | str | N
             if task.id is None:
                 cursor = conn.execute(
                     """
-                    INSERT INTO tasks (user_id, name, difficulty, duration, importance, deadline, completed, completed_at, notes)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO tasks (user_id, name, difficulty, duration, importance, deadline, completed, completed_at, notes, task_mode)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         user_id,
@@ -1092,6 +1318,7 @@ def add_task(task: Task, user_id: int = LEGACY_OWNER_ID, db_path: Path | str | N
                         1 if task.completed else 0,
                         comp_at,
                         task.notes,
+                        task.task_mode,
                     ),
                 )
                 if cursor.rowcount != 1 or not cursor.lastrowid:
@@ -1100,8 +1327,8 @@ def add_task(task: Task, user_id: int = LEGACY_OWNER_ID, db_path: Path | str | N
             else:
                 cursor = conn.execute(
                     """
-                    INSERT INTO tasks (id, user_id, name, difficulty, duration, importance, deadline, completed, completed_at, notes)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO tasks (id, user_id, name, difficulty, duration, importance, deadline, completed, completed_at, notes, task_mode)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET
                         name=excluded.name,
                         difficulty=excluded.difficulty,
@@ -1110,7 +1337,8 @@ def add_task(task: Task, user_id: int = LEGACY_OWNER_ID, db_path: Path | str | N
                         deadline=excluded.deadline,
                         completed=excluded.completed,
                         completed_at=excluded.completed_at,
-                        notes=excluded.notes
+                        notes=excluded.notes,
+                        task_mode=excluded.task_mode
                     WHERE tasks.user_id = excluded.user_id
                     """,
                     (
@@ -1124,6 +1352,7 @@ def add_task(task: Task, user_id: int = LEGACY_OWNER_ID, db_path: Path | str | N
                         1 if task.completed else 0,
                         comp_at,
                         task.notes,
+                        task.task_mode,
                     ),
                 )
                 if cursor.rowcount == 0:
@@ -1148,9 +1377,9 @@ def create_task_series(
                 INSERT INTO recurrence_series (
                     user_id, frequency, interval_value, interval_unit, weekdays, start_date,
                     end_condition, end_date, max_occurrences, first_deadline, template_name,
-                    template_difficulty, template_duration, template_importance, template_notes
+                    template_difficulty, template_duration, template_importance, template_notes, template_task_mode
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 _series_values(task, recurrence, start_date, user_id),
             )
@@ -1212,9 +1441,9 @@ def convert_task_to_series(
                 INSERT INTO recurrence_series (
                     user_id, frequency, interval_value, interval_unit, weekdays, start_date,
                     end_condition, end_date, max_occurrences, first_deadline, template_name,
-                    template_difficulty, template_duration, template_importance, template_notes
+                    template_difficulty, template_duration, template_importance, template_notes, template_task_mode
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 _series_values(task, recurrence, start_date, user_id),
             )
@@ -1233,7 +1462,7 @@ def convert_task_to_series(
             conn.execute(
                 """
                 UPDATE tasks
-                SET name = ?, difficulty = ?, duration = ?, importance = ?, deadline = ?, notes = ?,
+                SET name = ?, difficulty = ?, duration = ?, importance = ?, deadline = ?, notes = ?, task_mode = ?,
                     series_id = ?, occurrence_id = ?, occurrence_date = ?, occurrence_status = 'active'
                 WHERE id = ? AND user_id = ?
                 """,
@@ -1244,6 +1473,7 @@ def convert_task_to_series(
                     task.importance,
                     str(task.deadline) if task.deadline else None,
                     task.notes,
+                    task.task_mode,
                     series_id,
                     _occurrence_identifier(user_id, series_id, occurrence_date),
                     str(occurrence_date),
@@ -1299,7 +1529,7 @@ def update_task_series(
                 SET frequency = ?, interval_value = ?, interval_unit = ?, weekdays = ?,
                     start_date = ?, end_condition = ?, end_date = ?, max_occurrences = ?,
                     first_deadline = ?, template_name = ?, template_difficulty = ?,
-                    template_duration = ?, template_importance = ?, template_notes = ?,
+                    template_duration = ?, template_importance = ?, template_notes = ?, template_task_mode = ?,
                     updated_at = datetime('now')
                 WHERE id = ? AND user_id = ?
                 """,
@@ -1328,12 +1558,16 @@ def update_task_series(
                         (existing["id"], user_id),
                     )
                     conn.execute("DELETE FROM manual_placements WHERE task_id = ?", (existing["id"],))
+                    conn.execute(
+                        "DELETE FROM manual_section_placements WHERE task_id = ? AND user_id = ?",
+                        (existing["id"], user_id),
+                    )
                     continue
                 deadline = task.deadline if index == 0 else str(occurrence_date)
                 conn.execute(
                     """
                     UPDATE tasks
-                    SET name = ?, difficulty = ?, duration = ?, importance = ?, deadline = ?, notes = ?
+                    SET name = ?, difficulty = ?, duration = ?, importance = ?, deadline = ?, notes = ?, task_mode = ?
                     WHERE id = ? AND user_id = ?
                     """,
                     (
@@ -1343,6 +1577,7 @@ def update_task_series(
                         task.importance,
                         str(deadline) if deadline else None,
                         task.notes,
+                        task.task_mode,
                         existing["id"],
                         user_id,
                     ),
@@ -1390,7 +1625,8 @@ def update_task(task: Task, user_id: int = LEGACY_OWNER_ID, db_path: Path | str 
                     deadline = ?,
                     completed = ?,
                     completed_at = ?,
-                    notes = ?
+                    notes = ?,
+                    task_mode = ?
                 WHERE id = ? AND user_id = ?
                 """,
                 (
@@ -1402,6 +1638,7 @@ def update_task(task: Task, user_id: int = LEGACY_OWNER_ID, db_path: Path | str 
                     1 if task.completed else 0,
                     comp_at,
                     task.notes,
+                    task.task_mode,
                     task.id,
                     user_id,
                 ),
@@ -1445,6 +1682,7 @@ def set_task_completion(
                     "DELETE FROM manual_placements WHERE task_id = ?",
                     (task_id,),
                 )
+                conn.execute("DELETE FROM manual_section_placements WHERE task_id = ? AND user_id = ?", (task_id, user_id))
             return True
     finally:
         conn.close()
@@ -1455,7 +1693,7 @@ def get_task(task_id: int, user_id: int = LEGACY_OWNER_ID, db_path: Path | str |
     try:
         cursor = conn.execute(
             """
-            SELECT t.id, t.name, t.difficulty, t.duration, t.importance, t.deadline,
+            SELECT t.id, t.name, t.difficulty, t.duration, t.importance, t.deadline, t.task_mode,
                    t.completed, t.completed_at, t.notes, t.series_id, t.occurrence_id,
                    t.occurrence_date, t.occurrence_status,
                    s.frequency, s.interval_value, s.interval_unit, s.weekdays,
@@ -1488,7 +1726,7 @@ def get_task_history(
 
         cursor = conn.execute(
             """
-            SELECT t.id, t.name, t.difficulty, t.duration, t.importance, t.deadline,
+            SELECT t.id, t.name, t.difficulty, t.duration, t.importance, t.deadline, t.task_mode,
                    t.completed, t.completed_at, t.notes, t.series_id, t.occurrence_id,
                    t.occurrence_date, t.occurrence_status,
                    s.frequency, s.interval_value, s.interval_unit, s.weekdays,
@@ -1522,6 +1760,31 @@ def get_task_history(
                 continue
 
             history.append(_task_from_row(row))
+
+        ext_cursor = conn.execute(
+            """
+            SELECT id, google_task_id, title, notes, due_date, completed, completed_at,
+                   scheduled_date, scheduled_start_time, scheduled_end_time, time_precision
+            FROM google_imported_tasks
+            WHERE user_id = ? AND completed = 1 AND completed_at IS NOT NULL
+            ORDER BY completed_at DESC, id DESC
+            """,
+            (user_id,),
+        )
+        for row in ext_cursor.fetchall():
+            comp_at_str = row["completed_at"]
+            if not comp_at_str:
+                continue
+            try:
+                comp_dt = datetime.fromisoformat(comp_at_str.replace("Z", "+00:00"))
+                comp_date = comp_dt.astimezone().date() if comp_dt.tzinfo is not None else comp_dt.date()
+            except ValueError:
+                continue
+            if comp_date < cutoff_date:
+                continue
+            history.append(_imported_task_from_row(row))
+
+        history.sort(key=lambda t: t.completed_at or "", reverse=True)
         return history
     finally:
         conn.close()
@@ -1545,6 +1808,7 @@ def delete_task(task_id: int, user_id: int = LEGACY_OWNER_ID, db_path: Path | st
                     (task_id, user_id),
                 )
                 conn.execute("DELETE FROM manual_placements WHERE task_id = ?", (task_id,))
+                conn.execute("DELETE FROM manual_section_placements WHERE task_id = ? AND user_id = ?", (task_id, user_id))
                 return True
             conn.execute("DELETE FROM manual_placements WHERE task_id = ?", (task_id,))
             cursor = conn.execute("DELETE FROM tasks WHERE id = ? AND user_id = ?", (task_id, user_id))
@@ -1592,6 +1856,17 @@ def delete_task_series(
                 )
                 """,
                 (series_id, user_id, str(planning_start)),
+            )
+            conn.execute(
+                """
+                DELETE FROM manual_section_placements
+                WHERE user_id = ? AND task_id IN (
+                    SELECT id FROM tasks
+                    WHERE series_id = ? AND user_id = ? AND completed = 0
+                      AND occurrence_status = 'active' AND occurrence_date >= ?
+                )
+                """,
+                (user_id, series_id, user_id, str(planning_start)),
             )
             conn.execute(
                 """
@@ -1643,6 +1918,7 @@ def save_manual_placement(
                     start_time,
                 ),
             )
+            conn.execute("DELETE FROM manual_section_placements WHERE user_id = ? AND task_id = ?", (user_id, task_id))
     finally:
         conn.close()
 
@@ -1654,6 +1930,50 @@ def delete_manual_placement(task_id: int, user_id: int = LEGACY_OWNER_ID, db_pat
             conn.execute(
                 "DELETE FROM manual_placements WHERE task_id IN (SELECT id FROM tasks WHERE id = ? AND user_id = ?)",
                 (task_id, user_id),
+            )
+            conn.execute("DELETE FROM manual_section_placements WHERE task_id = ? AND user_id = ?", (task_id, user_id))
+    finally:
+        conn.close()
+
+
+def save_manual_section_placement(
+    task_id: int,
+    section_index: int,
+    source_date: date,
+    source_start_time: str,
+    target_date: date,
+    target_start_time: str,
+    user_id: int = LEGACY_OWNER_ID,
+    db_path: Path | str | None = None,
+) -> None:
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            row = conn.execute(
+                "SELECT id FROM tasks WHERE id = ? AND user_id = ? AND completed = 0 AND occurrence_status = 'active'",
+                (task_id, user_id),
+            ).fetchone()
+            if not row:
+                raise ValueError(f"Active task {task_id} not found for user {user_id}")
+            existing = conn.execute(
+                "SELECT id FROM manual_section_placements WHERE user_id = ? AND task_id = ? AND section_index = ?",
+                (user_id, task_id, section_index),
+            ).fetchone()
+            if existing:
+                conn.execute(
+                    "UPDATE manual_section_placements SET target_date = ?, target_start_time = ? WHERE id = ?",
+                    (str(target_date), target_start_time, existing["id"]),
+                )
+                return
+            conn.execute(
+                """
+                INSERT INTO manual_section_placements
+                    (user_id, task_id, section_index, source_date, source_start_time, target_date, target_start_time)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, task_id, section_index, source_date, source_start_time)
+                DO UPDATE SET target_date = excluded.target_date, target_start_time = excluded.target_start_time
+                """,
+                (user_id, task_id, section_index, str(source_date), source_start_time, str(target_date), target_start_time),
             )
     finally:
         conn.close()
@@ -1991,6 +2311,65 @@ def get_all_settings(user_id: int = LEGACY_OWNER_ID, db_path: Path | str | None 
         conn.close()
 
 
+def list_email_reminder_users(db_path: Path | str | None = None) -> list[dict[str, Any]]:
+    conn = get_connection(db_path)
+    try:
+        rows = conn.execute(
+            """
+            SELECT u.id, u.email,
+                   COALESCE((SELECT value FROM settings WHERE user_id = u.id AND key = 'timezone'), 'UTC') AS timezone
+            FROM users u
+            WHERE u.is_active = 1 AND u.email IS NOT NULL AND trim(u.email) != ''
+              AND EXISTS (SELECT 1 FROM settings s WHERE s.user_id = u.id
+                          AND s.key = 'email_reminders' AND lower(s.value) = 'true')
+            """
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def claim_task_reminder(
+    user_id: int, task_id: int, scheduled_date: str, start_time: str, lead_hours: int,
+    db_path: Path | str | None = None,
+) -> bool:
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO task_reminder_deliveries
+                    (user_id, task_id, scheduled_date, start_time, lead_hours, status)
+                VALUES (?, ?, ?, ?, ?, 'sending')
+                ON CONFLICT(user_id, task_id, scheduled_date, start_time, lead_hours)
+                DO UPDATE SET status = 'sending', created_at = datetime('now')
+                WHERE task_reminder_deliveries.status = 'failed'
+                """,
+                (user_id, task_id, scheduled_date, start_time, lead_hours),
+            )
+            return cursor.rowcount == 1
+    finally:
+        conn.close()
+
+
+def finish_task_reminder(
+    user_id: int, task_id: int, scheduled_date: str, start_time: str, lead_hours: int,
+    sent: bool, db_path: Path | str | None = None,
+) -> None:
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            conn.execute(
+                """
+                UPDATE task_reminder_deliveries SET status = ?
+                WHERE user_id = ? AND task_id = ? AND scheduled_date = ? AND start_time = ? AND lead_hours = ?
+                """,
+                ("sent" if sent else "failed", user_id, task_id, scheduled_date, start_time, lead_hours),
+            )
+    finally:
+        conn.close()
+
+
 def add_feedback(fb: Feedback, user_id: int = LEGACY_OWNER_ID, db_path: Path | str | None = None) -> Feedback:
     created_at = fb.created_at or datetime.now(timezone.utc).isoformat()
     conn = get_connection(db_path)
@@ -2001,8 +2380,9 @@ def add_feedback(fb: Feedback, user_id: int = LEGACY_OWNER_ID, db_path: Path | s
                 INSERT INTO feedback (
                     user_id, task_name, task_id, energy, difficulty, duration,
                     actual_duration, completed, on_time, rating, completion_status,
-                    difficulty_feedback, timing_feedback, energy_impact, importance, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    difficulty_feedback, timing_feedback, energy_impact, importance,
+                    scheduled_start_time, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     user_id,
@@ -2020,6 +2400,7 @@ def add_feedback(fb: Feedback, user_id: int = LEGACY_OWNER_ID, db_path: Path | s
                     fb.timing_feedback,
                     fb.energy_impact,
                     fb.importance,
+                    fb.scheduled_start_time,
                     created_at,
                 ),
             )
@@ -2116,5 +2497,574 @@ def clear_daily_checkins(user_id: int = LEGACY_OWNER_ID, db_path: Path | str | N
     try:
         with conn:
             conn.execute("DELETE FROM readiness_checkins WHERE user_id = ?", (user_id,))
+    finally:
+        conn.close()
+
+
+def create_google_oauth_state(
+    state_hash: str,
+    user_id: int,
+    return_origin: str | None,
+    expires_at: str,
+    now_iso: str,
+    db_path: Path | str | None = None,
+) -> None:
+    """Persist a single-use hashed OAuth state token bound strictly to user_id."""
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            conn.execute(
+                "DELETE FROM google_oauth_states WHERE expires_at <= ?",
+                (now_iso,),
+            )
+            conn.execute(
+                """
+                INSERT INTO google_oauth_states (state_hash, user_id, return_origin, expires_at, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (state_hash, user_id, return_origin, expires_at, now_iso),
+            )
+    finally:
+        conn.close()
+
+
+def consume_google_oauth_state(
+    state_hash: str,
+    now_iso: str,
+    db_path: Path | str | None = None,
+) -> dict[str, Any]:
+    """Atomically validate and mark an OAuth state token as used."""
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            row = conn.execute(
+                "SELECT state_hash, user_id, return_origin, expires_at, used_at FROM google_oauth_states WHERE state_hash = ?",
+                (state_hash,),
+            ).fetchone()
+            if row is None:
+                return {"status": "missing", "user_id": None, "return_origin": None}
+            if row["used_at"] is not None:
+                return {
+                    "status": "reused",
+                    "user_id": row["user_id"],
+                    "return_origin": row["return_origin"],
+                }
+
+            cursor = conn.execute(
+                "UPDATE google_oauth_states SET used_at = ? WHERE state_hash = ? AND used_at IS NULL",
+                (now_iso, state_hash),
+            )
+            if cursor.rowcount != 1:
+                return {
+                    "status": "reused",
+                    "user_id": row["user_id"],
+                    "return_origin": row["return_origin"],
+                }
+
+            if str(row["expires_at"]) <= now_iso:
+                return {
+                    "status": "expired",
+                    "user_id": row["user_id"],
+                    "return_origin": row["return_origin"],
+                }
+
+            return {
+                "status": "valid",
+                "user_id": row["user_id"],
+                "return_origin": row["return_origin"],
+            }
+    finally:
+        conn.close()
+
+
+def get_google_calendar_connection(
+    user_id: int,
+    db_path: Path | str | None = None,
+) -> dict[str, Any] | None:
+    """Fetch encrypted Google Calendar connection metadata for a single authenticated user."""
+    conn = get_connection(db_path)
+    try:
+        row = conn.execute(
+            """
+            SELECT user_id, google_email, encrypted_access_token, encrypted_refresh_token,
+                   token_expires_at, scopes, needs_reauth,
+                   last_synced_at, last_sync_status, last_sync_error, last_sync_error_code,
+                   connected_at, updated_at
+            FROM google_calendar_connections
+            WHERE user_id = ?
+            """,
+            (user_id,),
+        ).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def upsert_google_calendar_connection(
+    user_id: int,
+    google_email: str,
+    encrypted_access_token: str,
+    encrypted_refresh_token: str,
+    token_expires_at: str | None,
+    scopes: str,
+    now_iso: str,
+    db_path: Path | str | None = None,
+) -> None:
+    """Create or update an encrypted Google Calendar connection for user_id."""
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO google_calendar_connections (
+                    user_id, google_email, encrypted_access_token, encrypted_refresh_token,
+                    token_expires_at, scopes, needs_reauth, connected_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    google_email = excluded.google_email,
+                    encrypted_access_token = excluded.encrypted_access_token,
+                    encrypted_refresh_token = excluded.encrypted_refresh_token,
+                    token_expires_at = excluded.token_expires_at,
+                    scopes = excluded.scopes,
+                    needs_reauth = 0,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    user_id,
+                    google_email,
+                    encrypted_access_token,
+                    encrypted_refresh_token,
+                    token_expires_at,
+                    scopes,
+                    now_iso,
+                    now_iso,
+                ),
+            )
+    finally:
+        conn.close()
+
+
+def update_google_calendar_tokens(
+    user_id: int,
+    encrypted_access_token: str,
+    encrypted_refresh_token: str,
+    token_expires_at: str | None,
+    now_iso: str,
+    db_path: Path | str | None = None,
+) -> bool:
+    """Update encrypted access/refresh tokens after refresh without altering connection identity."""
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            cursor = conn.execute(
+                """
+                UPDATE google_calendar_connections
+                SET encrypted_access_token = ?,
+                    encrypted_refresh_token = ?,
+                    token_expires_at = ?,
+                    needs_reauth = 0,
+                    updated_at = ?
+                WHERE user_id = ?
+                """,
+                (encrypted_access_token, encrypted_refresh_token, token_expires_at, now_iso, user_id),
+            )
+            return cursor.rowcount == 1
+    finally:
+        conn.close()
+
+
+def set_google_calendar_reauth_required(
+    user_id: int,
+    needs_reauth: bool,
+    now_iso: str,
+    db_path: Path | str | None = None,
+) -> bool:
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            cursor = conn.execute(
+                "UPDATE google_calendar_connections SET needs_reauth = ?, updated_at = ? WHERE user_id = ?",
+                (1 if needs_reauth else 0, now_iso, user_id),
+            )
+            return cursor.rowcount == 1
+    finally:
+        conn.close()
+
+
+def _imported_task_from_row(row: sqlite3.Row) -> Task:
+    """Convert a google_imported_tasks SQLite row into a read-only Task contract."""
+    sched_date_raw = row["scheduled_date"]
+    sched_start = row["scheduled_start_time"]
+    sched_end = row["scheduled_end_time"]
+    duration = 30
+    if sched_start and sched_end and ":" in sched_start and ":" in sched_end:
+        try:
+            sh, sm = map(int, sched_start.split(":"))
+            eh, em = map(int, sched_end.split(":"))
+            diff = (eh * 60 + em) - (sh * 60 + sm)
+            if diff > 0:
+                duration = diff
+        except ValueError:
+            pass
+    return Task(
+        id=-int(row["id"]),
+        name=row["title"],
+        difficulty=3,
+        duration=duration,
+        importance=3,
+        deadline=date.fromisoformat(row["due_date"]) if row["due_date"] else None,
+        completed=bool(row["completed"]),
+        completed_at=row["completed_at"],
+        notes=(row["notes"] or "")[:500] or None,
+        source="google_tasks",
+        external_id=row["google_task_id"],
+        read_only=True,
+        time_precision=row["time_precision"] or "date_only",
+        scheduled_date=date.fromisoformat(sched_date_raw) if sched_date_raw else None,
+        scheduled_start_time=sched_start,
+        scheduled_end_time=sched_end,
+    )
+
+
+def delete_google_calendar_connection(
+    user_id: int,
+    db_path: Path | str | None = None,
+) -> bool:
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            conn.execute(
+                "DELETE FROM google_calendar_busy_intervals WHERE user_id = ?",
+                (user_id,),
+            )
+            conn.execute(
+                "DELETE FROM google_imported_tasks WHERE user_id = ?",
+                (user_id,),
+            )
+            cursor = conn.execute(
+                "DELETE FROM google_calendar_connections WHERE user_id = ?",
+                (user_id,),
+            )
+            return cursor.rowcount == 1
+    finally:
+        conn.close()
+
+
+def is_google_imported_task_id(
+    task_id: int,
+    user_id: int,
+    db_path: Path | str | None = None,
+) -> bool:
+    if task_id >= 0:
+        return False
+    conn = get_connection(db_path)
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM google_imported_tasks WHERE id = ? AND user_id = ?",
+            (-task_id, user_id),
+        ).fetchone()
+        return row is not None
+    finally:
+        conn.close()
+
+
+def get_google_imported_tasks(
+    user_id: int,
+    db_path: Path | str | None = None,
+) -> list[dict[str, Any]]:
+    """Return imported Google Tasks rows scoped strictly to user_id."""
+    conn = get_connection(db_path)
+    try:
+        rows = conn.execute(
+            """
+            SELECT id, user_id, google_task_id, google_tasklist_id, title, notes, due_date,
+                   completed, completed_at, scheduled_date, scheduled_start_time, scheduled_end_time,
+                   time_precision, updated_at_google, synced_at
+            FROM google_imported_tasks
+            WHERE user_id = ?
+            ORDER BY COALESCE(due_date, '9999-12-31'), id
+            """,
+            (user_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def get_google_calendar_busy_intervals(
+    user_id: int,
+    db_path: Path | str | None = None,
+) -> list[dict[str, Any]]:
+    """Return stored Google Calendar busy interval slices scoped to user_id."""
+    conn = get_connection(db_path)
+    try:
+        rows = conn.execute(
+            """
+            SELECT id, user_id, google_event_id, title, event_type, start_utc, end_utc,
+                   date_local, start_time_local, end_time_local, source, synced_at
+            FROM google_calendar_busy_intervals
+            WHERE user_id = ?
+            ORDER BY date_local, start_time_local
+            """,
+            (user_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def replace_google_calendar_busy_intervals(
+    user_id: int,
+    intervals: list[dict[str, Any]],
+    synced_at_iso: str,
+    db_path: Path | str | None = None,
+    *,
+    mark_sync_ok: bool = True,
+) -> int:
+    """Atomically replace user_id's imported Google Calendar busy snapshot without touching manual records."""
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            conn.execute(
+                "DELETE FROM google_calendar_busy_intervals WHERE user_id = ?",
+                (user_id,),
+            )
+            if intervals:
+                conn.executemany(
+                    """
+                    INSERT INTO google_calendar_busy_intervals (
+                        user_id, google_event_id, title, event_type,
+                        start_utc, end_utc, date_local, start_time_local, end_time_local, source, synced_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'google_calendar', ?)
+                    """,
+                    [
+                        (
+                            user_id,
+                            item.get("google_event_id"),
+                            item.get("title"),
+                            item.get("event_type") or "busy",
+                            item["start_utc"],
+                            item["end_utc"],
+                            item["date_local"],
+                            item["start_time_local"],
+                            item["end_time_local"],
+                            synced_at_iso,
+                        )
+                        for item in intervals
+                    ],
+                )
+            if mark_sync_ok:
+                conn.execute(
+                    """
+                    UPDATE google_calendar_connections
+                    SET last_synced_at = ?,
+                        last_sync_status = 'ok',
+                        last_sync_error = NULL,
+                        last_sync_error_code = NULL,
+                        needs_reauth = 0,
+                        updated_at = ?
+                    WHERE user_id = ?
+                    """,
+                    (synced_at_iso, synced_at_iso, user_id),
+                )
+            return len(intervals)
+    finally:
+        conn.close()
+
+
+def reconcile_google_imported_tasks(
+    user_id: int,
+    tasks: list[dict[str, Any]],
+    synced_at_iso: str,
+    db_path: Path | str | None = None,
+) -> int:
+    """Atomically reconcile user_id's imported Google Tasks using stable (tasklist_id, google_task_id) keys."""
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            existing_rows = conn.execute(
+                """
+                SELECT id, google_tasklist_id, google_task_id
+                FROM google_imported_tasks
+                WHERE user_id = ?
+                """,
+                (user_id,),
+            ).fetchall()
+            existing_by_key = {
+                (r["google_tasklist_id"], r["google_task_id"]): r["id"]
+                for r in existing_rows
+            }
+            seen_keys: set[tuple[str, str]] = set()
+
+            for item in tasks:
+                list_id = str(item.get("google_tasklist_id") or "@default")
+                task_ext_id = str(item["google_task_id"])
+                key = (list_id, task_ext_id)
+                seen_keys.add(key)
+
+                if key in existing_by_key:
+                    conn.execute(
+                        """
+                        UPDATE google_imported_tasks
+                        SET title = ?,
+                            notes = ?,
+                            due_date = ?,
+                            completed = ?,
+                            completed_at = ?,
+                            scheduled_date = ?,
+                            scheduled_start_time = ?,
+                            scheduled_end_time = ?,
+                            time_precision = ?,
+                            updated_at_google = ?,
+                            synced_at = ?
+                        WHERE id = ? AND user_id = ?
+                        """,
+                        (
+                            item["title"],
+                            item.get("notes"),
+                            item.get("due_date"),
+                            1 if item.get("completed") else 0,
+                            item.get("completed_at"),
+                            item.get("scheduled_date"),
+                            item.get("scheduled_start_time"),
+                            item.get("scheduled_end_time"),
+                            item.get("time_precision") or "date_only",
+                            item.get("updated_at_google"),
+                            synced_at_iso,
+                            existing_by_key[key],
+                            user_id,
+                        ),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO google_imported_tasks (
+                            user_id, google_task_id, google_tasklist_id, title, notes, due_date,
+                            completed, completed_at, scheduled_date, scheduled_start_time, scheduled_end_time,
+                            time_precision, updated_at_google, synced_at
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            user_id,
+                            task_ext_id,
+                            list_id,
+                            item["title"],
+                            item.get("notes"),
+                            item.get("due_date"),
+                            1 if item.get("completed") else 0,
+                            item.get("completed_at"),
+                            item.get("scheduled_date"),
+                            item.get("scheduled_start_time"),
+                            item.get("scheduled_end_time"),
+                            item.get("time_precision") or "date_only",
+                            item.get("updated_at_google"),
+                            synced_at_iso,
+                        ),
+                    )
+
+            stale_ids = [row_id for key, row_id in existing_by_key.items() if key not in seen_keys]
+            if stale_ids:
+                placeholders = ",".join("?" for _ in stale_ids)
+                conn.execute(
+                    f"DELETE FROM google_imported_tasks WHERE user_id = ? AND id IN ({placeholders})",
+                    [user_id, *stale_ids],
+                )
+            return len(tasks)
+    finally:
+        conn.close()
+
+
+def save_google_sync_snapshot(
+    user_id: int,
+    busy_intervals: list[dict[str, Any]],
+    tasks: list[dict[str, Any]],
+    synced_at_iso: str,
+    db_path: Path | str | None = None,
+) -> tuple[int, int]:
+    """Atomically reconcile busy events, imported tasks, and sync timestamp in one transaction."""
+    busy_count = replace_google_calendar_busy_intervals(
+        user_id=user_id,
+        intervals=busy_intervals,
+        synced_at_iso=synced_at_iso,
+        db_path=db_path,
+        mark_sync_ok=False,
+    )
+    tasks_count = reconcile_google_imported_tasks(
+        user_id=user_id,
+        tasks=tasks,
+        synced_at_iso=synced_at_iso,
+        db_path=db_path,
+    )
+    mark_google_sync_ok(user_id=user_id, synced_at_iso=synced_at_iso, db_path=db_path)
+    return busy_count, tasks_count
+
+
+def mark_google_sync_ok(
+    user_id: int,
+    synced_at_iso: str,
+    db_path: Path | str | None = None,
+) -> bool:
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            cursor = conn.execute(
+                """
+                UPDATE google_calendar_connections
+                SET last_synced_at = ?,
+                    last_sync_status = 'ok',
+                    last_sync_error = NULL,
+                    last_sync_error_code = NULL,
+                    needs_reauth = 0,
+                    updated_at = ?
+                WHERE user_id = ?
+                """,
+                (synced_at_iso, synced_at_iso, user_id),
+            )
+            return cursor.rowcount == 1
+    finally:
+        conn.close()
+
+
+def record_google_calendar_sync_error(
+    user_id: int,
+    error_code: str,
+    error_message: str,
+    now_iso: str,
+    needs_reauth: bool | None = None,
+    db_path: Path | str | None = None,
+) -> bool:
+    """Record sync failure status while preserving the last successful busy-interval snapshot."""
+    conn = get_connection(db_path)
+    try:
+        with conn:
+            if needs_reauth is None:
+                cursor = conn.execute(
+                    """
+                    UPDATE google_calendar_connections
+                    SET last_sync_status = 'error',
+                        last_sync_error = ?,
+                        last_sync_error_code = ?,
+                        updated_at = ?
+                    WHERE user_id = ?
+                    """,
+                    (error_message, error_code, now_iso, user_id),
+                )
+            else:
+                cursor = conn.execute(
+                    """
+                    UPDATE google_calendar_connections
+                    SET last_sync_status = 'error',
+                        last_sync_error = ?,
+                        last_sync_error_code = ?,
+                        needs_reauth = ?,
+                        updated_at = ?
+                    WHERE user_id = ?
+                    """,
+                    (error_message, error_code, 1 if needs_reauth else 0, now_iso, user_id),
+                )
+            return cursor.rowcount == 1
     finally:
         conn.close()

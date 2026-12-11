@@ -11,7 +11,13 @@ from fastapi.testclient import TestClient
 
 import main
 from main import app
-from models.schemas import DEFAULT_CONTINUOUS_WORK_MINUTES, DEFAULT_RECOVERY_BREAK_MINUTES
+from models.schemas import (
+    DEFAULT_CONTINUOUS_WORK_MINUTES,
+    DEFAULT_END_OF_DAY,
+    DEFAULT_RECOVERY_BREAK_MINUTES,
+    DEFAULT_START_OF_DAY,
+    TimeBlock,
+)
 from routes import tasks as task_routes
 from services import auth, db, scheduler, state as state_module
 
@@ -60,6 +66,22 @@ def _add_availability(client, headers, start_time="09:00", end_time="11:00"):
     assert response.status_code == 200, response.text
 
 
+def _isolate_capacity_window(client, headers, test_db, user_id, start_time="09:00", end_time="11:00", day_start="06:00", day_end="22:00"):
+    _add_availability(client, headers, start_time=start_time, end_time=end_time)
+    if day_start < start_time:
+        db.add_time_block(
+            TimeBlock(date=FIXED_DATE, start_time=day_start, end_time=start_time, type="busy"),
+            user_id=user_id,
+            db_path=test_db,
+        )
+    if end_time < day_end:
+        db.add_time_block(
+            TimeBlock(date=FIXED_DATE, start_time=end_time, end_time=day_end, type="busy"),
+            user_id=user_id,
+            db_path=test_db,
+        )
+
+
 def _add_task(client, headers, name, duration, deadline=FIXED_DATE):
     response = client.post(
         "/tasks",
@@ -101,7 +123,7 @@ def test_missing_recovery_settings_keep_default_behavior(settings_client):
     assert settings_response.json()["recovery_break_minutes"] == DEFAULT_RECOVERY_BREAK_MINUTES
     assert db.get_setting("continuous_work_minutes", user_id=user_id, db_path=test_db) is None
 
-    _add_availability(client, headers)
+    _isolate_capacity_window(client, headers, test_db, user_id)
     task_id = _add_task(client, headers, "Default recovery deadline", 110)
     payload = _schedule_payload(client, headers)
     day = next(day for day in payload["days"] if day["date"] == FIXED_DATE.isoformat())
@@ -115,6 +137,7 @@ def test_settings_are_persistent_and_isolated_per_user(settings_client):
     user_one_id, user_one_headers = _create_user_headers(test_db, "settings_user_one")
     _, user_two_headers = _create_user_headers(test_db, "settings_user_two")
     update = {
+        "start_of_day": "06:30",
         "end_of_day": "21:30",
         "continuous_work_minutes": 75,
         "recovery_break_minutes": 10,
@@ -125,12 +148,21 @@ def test_settings_are_persistent_and_isolated_per_user(settings_client):
     assert response.json() == {
         "message": "Settings updated",
         **update,
+        "email_reminders": False,
+        "timezone": "UTC",
     }
-    assert client.get("/settings", headers=user_one_headers).json() == update
+    assert client.get("/settings", headers=user_one_headers).json() == {
+        **update,
+        "email_reminders": False,
+        "timezone": "UTC",
+    }
     assert client.get("/settings", headers=user_two_headers).json() == {
-        "end_of_day": "22:00",
+        "start_of_day": DEFAULT_START_OF_DAY,
+        "end_of_day": DEFAULT_END_OF_DAY,
         "continuous_work_minutes": DEFAULT_CONTINUOUS_WORK_MINUTES,
         "recovery_break_minutes": DEFAULT_RECOVERY_BREAK_MINUTES,
+        "email_reminders": False,
+        "timezone": "UTC",
     }
     assert db.get_setting(
         "recovery_break_minutes",
@@ -146,6 +178,8 @@ def test_settings_are_persistent_and_isolated_per_user(settings_client):
         {"continuous_work_minutes": 241},
         {"recovery_break_minutes": 4},
         {"recovery_break_minutes": 61},
+        {"start_of_day": "17:00"},
+        {"start_of_day": "25:00"},
         {"end_of_day": "16:59"},
         {"end_of_day": "25:00"},
         {},
@@ -159,22 +193,25 @@ def test_invalid_settings_are_rejected(settings_client, update):
 
     assert response.status_code == 422
     assert client.get("/settings", headers=headers).json() == {
-        "end_of_day": "22:00",
+        "start_of_day": DEFAULT_START_OF_DAY,
+        "end_of_day": DEFAULT_END_OF_DAY,
         "continuous_work_minutes": DEFAULT_CONTINUOUS_WORK_MINUTES,
         "recovery_break_minutes": DEFAULT_RECOVERY_BREAK_MINUTES,
+        "email_reminders": False,
+        "timezone": "UTC",
     }
 
 
 def test_custom_recovery_is_used_for_deadline_feasibility(settings_client):
     client, test_db = settings_client
-    _, headers = _create_user_headers(test_db, "settings_custom_deadline")
+    user_id, headers = _create_user_headers(test_db, "settings_custom_deadline")
     update = client.put(
         "/settings",
         json={"continuous_work_minutes": 60, "recovery_break_minutes": 10},
         headers=headers,
     )
     assert update.status_code == 200, update.text
-    _add_availability(client, headers)
+    _isolate_capacity_window(client, headers, test_db, user_id)
     task_id = _add_task(client, headers, "Custom recovery deadline", 110)
 
     payload = _schedule_payload(client, headers)

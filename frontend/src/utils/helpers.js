@@ -1,4 +1,4 @@
-export const GRID_START_HOUR = 7
+export const GRID_START_HOUR = 6
 export const GRID_END_HOUR = 23
 export const GRID_HOURS = Array.from({ length: GRID_END_HOUR - GRID_START_HOUR + 1 }, (_, i) => GRID_START_HOUR + i)
 export const PIXELS_PER_MINUTE = 1

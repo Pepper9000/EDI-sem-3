@@ -35,11 +35,11 @@ export function TodayPage({
   const todayTasks = scheduleItems.filter((item) => item.type === 'task')
   const completedTaskIds = new Set(tasks.filter((t) => t.completed).map((t) => t.id))
 
-  // First scheduled incomplete task, falling back to first incomplete task in queue
+  // First scheduled incomplete task, falling back to first incomplete local task (then read-only Google task)
   const nextScheduledTaskItem = todayTasks.find((item) => !completedTaskIds.has(item.task_id))
   const nextTaskDetail = nextScheduledTaskItem
     ? tasks.find((t) => t.id === nextScheduledTaskItem.task_id)
-    : tasks.find((t) => !t.completed)
+    : (tasks.find((t) => !t.completed && !t.read_only && t.source !== 'google_tasks') || tasks.find((t) => !t.completed))
 
   const totalScheduledMinutes = todayTasks.reduce((sum, item) => sum + (item.duration || 0), 0)
   const scheduledHours = Math.floor(totalScheduledMinutes / 60)
@@ -206,15 +206,19 @@ export function TodayPage({
                 )}
 
                 <div className="focus-task-footer">
-                  <button
-                    type="button"
-                    className="button button-primary button-sm"
-                    disabled={Boolean(busy)}
-                    onClick={() => onToggleTaskCompletion(nextTaskDetail.id, true)}
-                  >
-                    <CheckIcon size={13} />
-                    <span>Mark Complete</span>
-                  </button>
+                  {nextTaskDetail.read_only || nextTaskDetail.source === 'google_tasks' ? (
+                    <span className="google-source-badge">Google Task · Read-only</span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="button button-primary button-sm"
+                      disabled={Boolean(busy)}
+                      onClick={() => onToggleTaskCompletion(nextTaskDetail.id, true)}
+                    >
+                      <CheckIcon size={13} />
+                      <span>Mark Complete</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="link-button editorial-inline-link"
@@ -280,12 +284,14 @@ export function TodayPage({
                 {scheduleItems.map((item, index) => {
                   if (item.type === 'task') {
                     const task = tasks.find((t) => t.id === item.task_id)
+                    const isGoogleReadOnly = Boolean(item.read_only || item.source === 'google_tasks' || task?.read_only || task?.source === 'google_tasks')
+                    const isEdiFallback = Boolean(isGoogleReadOnly && (item.placement_source === 'edi_fallback' || item.is_edi_fallback))
                     const isCompleted = task?.completed ?? false
                     const { statusMeta, slackText } = getTaskDeadlineDisplay(item)
                     return (
                       <div
                         key={`timeline-task-${item.task_id}-${index}`}
-                        className={`timeline-entry timeline-task ${isCompleted ? 'completed' : ''}`}
+                        className={`timeline-entry timeline-task ${isCompleted ? 'completed' : ''} ${isGoogleReadOnly ? 'google-readonly-timeline-task' : ''}`}
                       >
                         <div className="timeline-time-col">
                           <span className="timeline-start">{item.start_time}</span>
@@ -298,16 +304,24 @@ export function TodayPage({
                               <input
                                 type="checkbox"
                                 checked={isCompleted}
-                                disabled={Boolean(busy)}
+                                disabled={Boolean(busy) || isGoogleReadOnly}
+                                title={isGoogleReadOnly ? 'Imported from Google Tasks (read-only)' : undefined}
                                 onChange={(e) => onToggleTaskCompletion(item.task_id, e.target.checked)}
                               />
                               <span className={`timeline-title ${isCompleted ? 'strike' : ''}`}>
                                 {item.task}
                               </span>
                             </label>
-                            <span className="timeline-duration-badge tabular-nums">
-                              {item.duration}m{item.difficulty ? ` · LOAD ${item.difficulty}/5` : ''}
-                            </span>
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                              {isEdiFallback ? (
+                                <span className="edi-fallback-badge" title="EDI-assigned fallback slot (not Google-assigned time)">EDI Fallback · Read-only</span>
+                              ) : isGoogleReadOnly ? (
+                                <span className="google-source-badge">Google Fixed · Read-only</span>
+                              ) : null}
+                              <span className="timeline-duration-badge tabular-nums">
+                                {item.duration}m{isEdiFallback ? ' est.' : !isGoogleReadOnly && item.difficulty ? ` · LOAD ${item.difficulty}/5` : ''}
+                              </span>
+                            </div>
                           </div>
                           {(item.session_count > 1 || item.split_session) && (
                             <span className="split-badge">
@@ -520,7 +534,7 @@ export function TodayPage({
               >
                 <span className="action-icon"><ClockIcon size={14} /></span>
                 <div className="action-text">
-                  <strong>Set Available Hours</strong>
+                  <strong>Set Preferred Hours</strong>
                 </div>
               </button>
               <button

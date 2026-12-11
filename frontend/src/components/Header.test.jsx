@@ -154,4 +154,47 @@ describe('Header', () => {
     expect(container.querySelector('.header-account-avatar img')).toBeNull()
     expect(container.querySelector('.header-account-avatar')).toHaveTextContent('A')
   })
+
+  it('displays the authenticated user email as read-only in the Account menu and updates when switching accounts', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(
+      <Header
+        activePage="today"
+        activeDate="2026-12-07"
+        activeIsToday={true}
+        theme="light"
+        themePreference="light"
+        currentUser={{ username: 'alice', email: 'alice@example.com' }}
+      />,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Account menu for alice' }))
+    const accountMenu = screen.getByRole('menu', { name: 'Account menu' })
+    expect(accountMenu).toHaveTextContent('alice@example.com')
+    expect(accountMenu.querySelector('input')).toBeNull()
+
+    rerender(
+      <Header
+        activePage="today"
+        activeDate="2026-12-07"
+        activeIsToday={true}
+        theme="light"
+        themePreference="light"
+        currentUser={{ username: 'bob', email: 'bob.work@example.org' }}
+      />,
+    )
+    expect(screen.getByRole('menu', { name: 'Account menu' })).toHaveTextContent('bob.work@example.org')
+
+    rerender(
+      <Header
+        activePage="today"
+        activeDate="2026-12-07"
+        activeIsToday={true}
+        theme="light"
+        themePreference="light"
+        currentUser={{ username: 'legacy', email: null }}
+      />,
+    )
+    expect(screen.getByRole('menu', { name: 'Account menu' })).toHaveTextContent('No email on account')
+  })
 })
